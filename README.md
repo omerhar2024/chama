@@ -1,8 +1,8 @@
 # Chama
 
-[![Watch the Chama film, 66 seconds with sound](images/film.jpg)](https://github.com/omerhar2024/chama/releases/latest/download/chama-film.mp4)
+https://github.com/user-attachments/assets/10d1513c-c7dc-4223-9f1f-e07619b442c4
 
-*The Chama film, 66 seconds, sound on ([download it](https://github.com/omerhar2024/chama/releases/latest/download/chama-film.mp4)). It is a staged film, not a screen recording, and both voices are made by a computer. The real Chama asks before it deletes files, not after.*
+*The Chama film, 66 seconds. Switch the sound on in the player, or [download it](https://github.com/omerhar2024/chama/releases/latest/download/chama-film.mp4) in better quality. It is a staged film, not a screen recording, and both voices are made by a computer. The real Chama asks before it deletes files, not after.*
 
 **Already have a Claude Code subscription? Connect it to Chama and start talking to your Mac.**
 
