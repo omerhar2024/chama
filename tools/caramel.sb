@@ -1,0 +1,17 @@
+(version 1)
+; Caramel only turns text into sound. No internet, no files of yours, no microphone, no clicking, no other programs.
+(deny default)
+(allow process-exec (subpath "/opt/homebrew/Cellar/python@3.12") (subpath (param "HOME_DIR")))
+(allow file-read-metadata)
+(allow file-read* (subpath "/System") (subpath "/usr") (subpath "/Library/Apple") (subpath "/opt/homebrew") (subpath "/private/var/db") (subpath "/private/etc")
+                  (literal "/") (literal "/dev/null") (literal "/dev/urandom") (literal "/dev/random") (subpath (param "HOME_DIR")) (literal (param "SCRIPT")) (subpath (string-append (param "CACHE") "/org.python.python")))
+(allow file-write* (subpath (string-append (param "CACHE") "/org.python.python")) (literal "/dev/null"))
+(allow sysctl-read)
+(allow iokit-open iokit-get-properties)
+(allow mach-lookup (global-name "com.apple.MTLCompilerService") (xpc-service-name "com.apple.MTLCompilerService") (global-name "com.apple.system.opendirectoryd.libinfo") (global-name "com.apple.cvmsServ")
+                   ; to find the graphics chip's prepared work again: without these every start takes half a minute
+                   (global-name "com.apple.bsd.dirhelper") (global-name "com.apple.logd") (global-name "com.apple.diagnosticd"))
+(allow system-info)
+(allow ipc-posix-shm-read* ipc-posix-sem)
+(allow file-issue-extension (subpath (string-append (param "CACHE") "/org.python.python")))  ; the graphics compiler saves its work there for it
+(allow signal (target self))

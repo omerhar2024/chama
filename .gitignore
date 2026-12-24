@@ -1,0 +1,10 @@
+Chama.app
+previous/
+.entitlements
+.build/
+.DS_Store
+*.jsonl
+names.txt
+notes.txt
+risky.txt
+.env*
