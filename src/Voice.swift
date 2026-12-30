@@ -90,6 +90,8 @@ final class Voice: NSObject, AVAudioPlayerDelegate {
     }
     /// It is at a question at the end of what it says: an "OK" now is an answer.
     var asks: Bool { speaking && waiting.isEmpty && now.hasSuffix("?") && Voices.left(now, heard: share).count < 2 }
+    /// You have heard at least the first second of the last thing it had to say.
+    var reached: Bool { !speaking || waiting.isEmpty && Voices.left(now, heard: share).count < 2 && share * Double(now.count) > 15 }
 
     /// You made a sound: silent at once. If it was only a cough, it goes on, half a second back so that no word is lost.
     func hold() {

@@ -23,3 +23,4 @@ fi
 mv Chama.app "$app"
 open "$app"
 echo "Chama is in $app and open. Now switch on the permissions macOS asks for."
+[ -d "$HOME/Library/Application Support/FluidAudio/Models/parakeet-ultra-coreml" ] || echo "It hears better with a second listener (632 MB): ./tools/listener.sh"

@@ -66,16 +66,18 @@ enum PretendClaude {
             while True:
                 m = q.get(); m = m[max(0, m.rfind("The user said:")):]; cut.clear()  # not what the diary says about earlier
                 rule = next((r for r in rules if r[0].lower() in m.lower()), ["", 0, "ignore"])
-                if rule[2] == "!login" and not os.path.exists("\(folder.path)/tried"):  # the first time only
-                    open("\(folder.path)/tried", "w").close()
+                tried = "\(folder.path)/tried"
+                if rule[2] == "!login" and (not os.path.exists(tried) or os.path.getsize(tried) < 2):  # the first two times
+                    with open(tried, "a") as f: f.write(".")
                     out({"type": "result", "is_error": True, "result": "Not logged in"}); continue
                 if not cut.wait(rule[1]):
-                    for l in rule[2].replace("!login", 'done "There."').split("\\n"):
+                    for l in rule[2].replace("!login", 'done "There."').replace("!slow", "").split("\\n"):
                         if cut.is_set(): break
                         for n, part in enumerate(l.split("~")):  # ~ : it needs a second for the rest of the line
                             if n and cut.wait(1): break
                             text(part)
                         text("\\n")
+                if cut.is_set() and rule[2].endswith("!slow"): time.sleep(1.6)  # it takes its time to stop
                 out({"type": "result", "is_error": cut.is_set(), "result": "", "usage": {}})
         threading.Thread(target=answer, daemon=True).start()
         for l in sys.stdin:

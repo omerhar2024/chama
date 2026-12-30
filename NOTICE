@@ -12,6 +12,11 @@ https://github.com/hexgrad/misaki). The idea that a whole known phrase needs onl
 
 Used, but not included in this repository; downloaded on your Mac from their own makers:
 - FluidAudio by Fluid Inference (https://github.com/FluidInference/FluidAudio), Apache License 2.0.
+- Parakeet Ultra, NVIDIA's Parakeet TDT 0.6B v3 trained further by Moondream (https://huggingface.co/moondream/parakeet-ultra),
+  in the Core ML form by Fluid Inference (https://huggingface.co/FluidInference/parakeet-ultra-coreml), Creative Commons
+  Attribution 4.0 (https://creativecommons.org/licenses/by/4.0/), used unmodified. Only if you run tools/listener.sh.
+- CAM++ by FunASR (https://huggingface.co/funasr/campplus), Apache License 2.0, converted by Fluid Inference
+  (https://huggingface.co/FluidInference/campplus-coreml), used unmodified. Only when you ask it to learn your voice.
 - Kokoro-82M by hexgrad (https://huggingface.co/hexgrad/Kokoro-82M), Apache License 2.0, converted by Fluid Inference
   with parts from mattmireles/kokoro-coreml, Apache License 2.0.
 - Caramel-2, Copyright 2026 Cloudy Softwares Inc. (https://cloudy.so), Apache License 2.0, distilled from VoxCPM2 by

@@ -4,7 +4,7 @@ import AVFoundation
 
 final class Mic {
     private let engine = AVAudioEngine()
-    private(set) var on = false, level: Float = 0  // 0...1, for the live bar
+    private(set) var on = false
     var changed: () -> Void = {}
 
     init() {
@@ -23,14 +23,11 @@ final class Mic {
         }
         let f = input.outputFormat(forBus: 0)
         guard f.sampleRate > 0, let mono = AVAudioFormat(standardFormatWithSampleRate: f.sampleRate, channels: 1) else { return "I can't find a microphone." }
-        input.installTap(onBus: 0, bufferSize: 1024, format: f) { [weak self] b, _ in
+        input.installTap(onBus: 0, bufferSize: 1024, format: f) { b, _ in
             // Every channel carries the same cleaned sound; speech recognition wants one.
-            guard let self, let from = b.floatChannelData?[0], let one = AVAudioPCMBuffer(pcmFormat: mono, frameCapacity: b.frameLength), b.frameLength > 0 else { return }
+            guard let from = b.floatChannelData?[0], let one = AVAudioPCMBuffer(pcmFormat: mono, frameCapacity: b.frameLength), b.frameLength > 0 else { return }
             one.frameLength = b.frameLength
             one.floatChannelData![0].update(from: from, count: Int(b.frameLength))
-            var sum: Float = 0
-            for i in 0..<Int(b.frameLength) { sum += from[i] * from[i] }
-            level = Self.loudness(sum / Float(b.frameLength))
             sound(one)
         }
         do { try engine.start() } catch {
@@ -41,12 +38,17 @@ final class Mic {
         return nil
     }
 
+    /// 0...1, for the live bar.
+    static func loudness(_ b: AVAudioPCMBuffer) -> Float {
+        guard let c = b.floatChannelData?[0], b.frameLength > 0 else { return 0 }
+        return loudness(UnsafeBufferPointer(start: c, count: Int(b.frameLength)).reduce(0) { $0 + $1 * $1 } / Float(b.frameLength))
+    }
     /// Mean square to 0...1.
     static func loudness(_ x: Float) -> Float { min(1, max(0, (10 * log10(x + 1e-9) + 50) / 35)) }
 
     func close() {
         guard on else { return }
-        (on, level) = (false, 0)
+        on = false
         engine.stop()
         engine.inputNode.removeTap(onBus: 0)
     }

@@ -8,7 +8,8 @@ final class Diary {
     private let lock = NSLock()
     private var request = 0
 
-    init(_ folder: URL = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0].appendingPathComponent("Chama")) {
+    static let home = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0].appendingPathComponent("Chama")
+    init(_ folder: URL = home) {
         self.folder = folder
         try? FileManager.default.createDirectory(at: folder.appendingPathComponent("diary"), withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
     }
@@ -61,7 +62,7 @@ final class Diary {
                 let row: (String, String)? = switch kind {
                 case "heard": ("you", safe(e["text"]))
                 case "said": ("me", safe(e["text"]))
-                case "asked": ("me ask", safe(e["text"]))
+                case "asked", "asked again": ("me ask", (kind == "asked" ? "" : "Asked again: ") + safe(e["text"]))
                 case "answered": ("note", "Your answer counted as: \((e["taken as"] as? String) == "something else" ? "neither yes nor no" : safe(e["taken as"]))")
                 case "go": ("note", "You agreed to the plan")
                 case "did": ("did", safe(e["what"]) + ((e["ok"] as? Bool) == false ? " <b>didn’t work</b> \(safe(e["why"]))" : ""))

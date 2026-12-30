@@ -32,7 +32,7 @@ enum Verdict: Equatable { case go, ask(String, Risk), refuse(String) }
 enum Command: Equatable {
     case open(String), click(String, double: Bool, right: Bool), type(String), press(String)
     case wait(Int), waitFor(Int, String, gone: Bool), say(String), done(String), voice(String), speed(Double), model(String), ignore, look, tap(Int, Int, String)
-    case recall(String), remember(String), forget(String), note(String), reason(String), plan(String), order, name(String), sounds(String), risky(String), safe(String)
+    case recall(String), remember(String), forget(String), check(String), note(String), reason(String), plan(String), order, drop, name(String), sounds(String), risky(String), safe(String), hear(String)
 }
 
 private func rx(_ p: String) -> NSRegularExpression {
@@ -51,13 +51,17 @@ enum Rules {
     private static let browser = rx("com\\.apple\\.safari|google\\.chrome|microsoft\\.edge|brave|firefox|thebrowser|opera|vivaldi|chromium")
     // What a label can do. Most of it is simply part of your request: see worthAsking.
     private static let risks: [(Risk, NSRegularExpression)] = [
-        (.money, rx("\\b(buy|pay|purchase|checkout|check out|subscribe|donate|transfer|withdraw|deposit|trade|sell|bid|upgrade (to|your plan|plan|account)|(order|book|reserve) (now|it|this|and)|(place|submit|complete|confirm|finish)( your| my| the)? (order|booking|purchase|payment|reservation)|start( my| your)?( free)? trial)\\b")),
-        (.fetching, rx("\\b(download|install)\\b(?! (history|folder|location))")),
+        (.money, rx("\\b(buy|pay|purchase|checkout|check out|subscribe|donate|transfer|withdraw|deposit|trade(?! (pages?|names?|types?|lists?|templates?)\\b)|sell|bid|upgrade (to|your plan|plan|account)|(order|book|reserve) (now|it|this|and)|(place|submit|complete|confirm|finish)( your| my| the)? (order|booking|purchase|payment|reservation)|start( my| your)?( free)? trial)\\b")),
+        (.fetching, rx("\\b(download|install(?! steps (from|for|in|on|of|to)\\b))\\b(?! (history|folder|location))")),
         (.losing, rx("\\b(delete|remove|erase|discard|uninstall|trash|wipe|reset|overwrite|don.?t save|merge|move to bin|empty (the )?bin|format (disk|drive|volume))\\b|^replace\\b")),
         (.access, rx("\\b(allow|grant|authori[sz]e|approve|deploy|shut ?down|restart|log ?out|sign ?out)\\b")),
         (.sending, rx("\\b(send|post|publish|submit|reply|share|invite|comment|tweet|call|join)\\b")),
     ]
     static func risk(_ label: String) -> Risk? { let does = action(label); return risks.first { hit($0.1, does) }?.0 }
+
+    /// What a tap lands on. The page itself is no button, and its name only the page's title: an empty margin counted as "… Search & buy …",
+    /// and a "Buy now" drawn on such a page would have counted as nothing.
+    static func tapped(_ role: String, _ name: String, called what: String) -> String { name.isEmpty || ["AXWebArea", "AXWindow", "AXScrollArea"].contains(role) ? what : name }
 
     /// What you told it to treat as risky for good: "the Dustly live site is risky".
     static var marked: [String] = []
@@ -65,10 +69,11 @@ enum Rules {
         let all = plain([label, s.app, s.title, s.url].joined(separator: " "))
         return marked.contains { !plain($0).isEmpty && all.contains(plain($0)) }
     }
-    /// "Careful, that's risky", "ask me first": then every risk is asked about in this task.
+    /// "Careful, that's risky", "ask me first", "don't run anything without asking me": then every risk is asked about in this task.
     static func wantsCare(_ said: String) -> Bool {
-        hit(rx("\\b(risky|be careful|carefully|ask me (first|before)|(check|confirm) with me)\\b"), said)
-            && !hit(rx("\\b(not|isn.?t|aren.?t|nothing|no|never|skip|stop|don.?t|without)\\b[^.]{0,40}\\b(risky|careful|ask|check|confirm)"), said)
+        hit(rx("\\b(don.?t|do not|never|no|nothing|not)\\b(?! (stop|pause|quit|rest|wait|ask|finish)\\b)[^.]{0,60}?\\b(without|before|until|unless)( you| i| we)?( have| ve| had| first)? ((ask|check)(ing|ed)?|my (ok|okay|yes|permission|approval)|(say|said) (so|yes|go|ok|okay)|agreed?|approved?)\\b"), said)
+            || hit(rx("\\b(risky|be careful|carefully|ask( me)? (first|before)|(check|confirm) with me|(tell|show|warn|let) me( know)?( first)? before (you|doing|anything)|run (it|this|that|them|everything|anything) (by|past) me)\\b|(^|[.,!?] *|\\b(ok|okay|hey|please|but|and) )careful\\b"), said)
+            && !hit(rx("\\b(((not|isn.?t|aren.?t|nothing|never|don.?t|do not|without|no (need|reason|point))( (that|this|it|s|is|really|very|too|so|be|to|need|have|even|bother|you|any|anything|at|all|ever|keep|always|want|think|for|me|i|should|must))*) (risky|careful|ask|check|confirm)|(stop|quit|skip|no more)( all| the)* (ask|check|confirm)ing)"), said)  // "you don't need to ask me", but not "don't touch anything ask me first"
     }
     private static let ownComputer = rx("\\b(install|uninstall|shut ?down|restart|don.?t save|overwrite)\\b|^replace\\b")
     private static let letsIn = rx("\\b(allow|grant|authori[sz]e|approve)\\b")
@@ -115,11 +120,15 @@ enum Rules {
 
     /// "…and send it" is a yes to sending. "Don't send it yet" is not.
     static func wantsSend(_ said: String) -> Bool { !hit(negation, said) && hit(sendWords, said) }
-    /// "Don't send it", "write it but don't post": then it can't.
+    /// "Don't send it", "write it but don't post": then it can't. "Don't send it there, send it to Ben" and "OK, now send it" are an
+    /// order again; "don't send it, I'll send it myself" and "I want to read the post first" are not.
     static func forbidsSend(_ said: String) -> Bool {
-        hit(rx("\\b(don.?t|do not|never|without|not)\\b[^.]{0,25}\\b(send|submit|post|publish)\\w*"), said)
-            || hit(rx("\\bbefore (you |we |i )?(send|submit|post)"), said) && !wantsCare(said)  // "ask me before sending" is a question, not a no
+        if hit(rx("\\bbefore (you |we |i )?(send|submit|post)"), said) && !wantsCare(said) { return true }  // "ask me before sending" is a question, not a no
+        guard let no = dontSend.matches(in: said, range: NSRange(said.startIndex..., in: said)).last, let at = Range(no.range, in: said) else { return false }
+        return !hit(afterAll, plain(String(said[at.upperBound...])))
     }
+    private static let dontSend = rx("(\\b(don.?t|do not|never|without)\\b|(?<!\\b(if|why) )\\bnot\\b(?!\\W+(there|here|in|on|at|this|that|the)\\b))[^.]{0,25}?\\b(send|submit|post|publish)\\w*")
+    private static let afterAll = rx("\\b(ok|okay|now|instead|rather)( (you can|please|just|now))* (send|submit|post|publish)( (it|that|this|them))?( (now|please|instead))*$|(?<!\\b(i|ll|will|we|you|they|he|she|to|the|a|my|your|did|say|said|says|until|before|when|if|can|could|should|would)) (send|submit|post|publish) ((it|that|this|them) )?(to|in|into|on|over|there|here)\\b")
     private static let unsent = Verdict.refuse("the user said not to send it")
 
     /// "Go to Greenhouse" and the row starts with "Greenhouse": what else the row mentions is no
@@ -162,6 +171,12 @@ enum Rules {
     static func hasSize(_ s: String) -> Bool { hit(rx("\\d[\\d.,]*\\s*(kb|mb|gb|tb|kilobytes?|megabytes?|gigabytes?|gigs?|megs?)\\b|size (is )?unknown|unknown size"), s) }
     static func wantsFetch(_ said: String) -> Bool { hit(rx("\\b(download|install|pull)\\w*"), said) && !hit(negation, said) }
 
+    /// "No, close it", and nothing else: that is the yes for closing the Terminal window in front. If a program
+    /// still runs in there, Terminal itself asks before it goes.
+    private static func closes(_ said: String, _ s: Screen) -> Bool {
+        s.bundle == "com.apple.Terminal" && !isMarked("", s) && hit(rx("^((no|yes|ok|okay|please|now|just|can you|could you|\(me)) )*close (it|this|that|(this|that|the)( terminal)? (window|tab|one)|(the |this |that )?terminal)( (please|now|too|then|\(me)))*$"), plain(said))
+    }
+
     // -- a new idea is talked over first ------------------------------------------------------
 
     /// "Can we build a brain…", "I want to create…", "what if we…": thinking out loud, no order.
@@ -196,7 +211,7 @@ enum Rules {
         if hit(rx("^((ok|okay|yes|yeah|yep|alright|all right|great|perfect|cool|sounds good|now|\(me)|please|sure|so|and|then) )*(go|go ahead|go for it|start|start (it|that|now|building|with that)|let s (go|do it|do that|start|build it)|do it|do that|build it|make it|make it happen|get started|you can (go|start))( (now|please|\(me)|then|ahead|and (do|build|start) (it|that)))*$"), s) { return true }
         guard offers(plan) || !plan.contains("?"), s != "right" else { return false }
         if offers(plan), endsInYes(said) { return true }
-        return isYes(said) || offers(plan) && hit(rx("^((yes|yeah|yep|yup|sure|ok|okay|correct|right|exactly|great|perfect) )*(yes|yeah|correct|right|sure|exactly|perfect|that s (fine|right|correct|good|great|perfect)|sounds (good|great|right)|i would|i do|please do)( (yes|yeah|please|\(me)|thanks|thank you))*$"), s)
+        return isYes(said) || offers(plan) && hit(rx("^((yes|yeah|yep|yup|sure|ok|okay|correct|right|exactly|great|perfect) )*(yes|yeah|correct|right|sure|exactly|perfect|that (s|is) (fine|right|correct|good|great|perfect)|sounds (good|great|right)|i would|i do|please do)( (yes|yeah|please|\(me)|thanks|thank you))*$"), s)
     }
     /// While a plan is being talked over: reading is fine, making or sending something is not.
     static func changes(_ c: Command, _ label: String = "") -> Bool {
@@ -228,7 +243,7 @@ enum Rules {
         if blocked(s) { return stayOut(s) }
         func check(_ r: Risk) -> Verdict { yes.contains(r) || !worthAsking(r, i.name, s, inPage: i.inPage, said: said, plan: plan) ? .go : .ask("Click \(brief(i.name))?", r) }
         if i.kind == "Text box" { return .go }  // putting the cursor somewhere changes nothing
-        if isCareful(s) { return check(.computer) }
+        if isCareful(s) { return i.name == "Close" && closes(said, s) ? .go : check(.computer) }
         if right || s.bundle == calculator { return .go }
         if isMarked(i.name, s) { return check(.marked) }
         if hit(settings, s.app) || hit(settings, s.bundle) {
@@ -266,7 +281,7 @@ enum Rules {
         let k = canonical(combo), inBox = textRoles.contains(s.focusRole), last = k.split(separator: "+").last.map(String.init) ?? ""
         if inSecret(s), ["backspace", "delete", "space"].contains(last) || last.count == 1 && (!k.contains("cmd") || "vxcz".contains(last)) { return secret }
         if freeKeys.contains(k) { return .go }
-        if isCareful(s) { return check(.computer, "Press \(combo) in \(s.app)?") }
+        if isCareful(s) { return k == "cmd+w" && closes(said, s) ? .go : check(.computer, "Press \(combo) in \(s.app)?") }
         let sends = k == "cmd+enter" || k == "enter" && (inBox || s.focusRole.isEmpty) && !enterIsSafe(s) || k == "cmd+shift+d" && s.bundle == "com.apple.mail"
         if sends, s.bundle != calculator { return forbidsSend(said) ? unsent : check(.sending, "Send it?") }
         if k.hasSuffix("backspace") || k.hasSuffix("delete"), !inBox, s.bundle != calculator { return check(.losing, "Delete it?") }
@@ -409,15 +424,25 @@ enum Rules {
     }
     /// The control Claude means. The screen it gets says "My Notes (Link)", and it often copies the kind along.
     static func find(_ name: String, in items: [Item]) -> Item? {
-        let live = items.filter { $0.kind != "Heading" }, want = name.lowercased().trimmingCharacters(in: .whitespaces)
+        func plain(_ n: String) -> String { n.lowercased().split(whereSeparator: \.isWhitespace).joined(separator: " ") }  // a line break or two spaces: the same name
+        let live = items.filter { $0.kind != "Heading" }, want = plain(name)
         func named(_ n: String, _ from: [Item]) -> Item? {
-            from.first { $0.name.lowercased() == n } ?? from.filter { $0.name.lowercased().contains(n) }.min { $0.name.count < $1.name.count }
+            from.first { plain($0.name) == n } ?? from.filter { plain($0.name).contains(n) }.min { $0.name.count < $1.name.count }
         }
         if let i = named(want, live) { return i }
-        guard want.hasSuffix(")"), let p = want.range(of: " (", options: .backwards), p.lowerBound > want.startIndex else { return nil }
-        let bare = String(want[..<p.lowerBound]), kind = String(want[p.upperBound...].dropLast())
-        guard items.contains(where: { $0.kind.lowercased() == kind }) else { return nil }
-        return named(bare, live.filter { $0.kind.lowercased() == kind }) ?? named(bare, live)
+        if want.hasSuffix(")"), let p = want.range(of: " (", options: .backwards), p.lowerBound > want.startIndex {
+            let bare = String(want[..<p.lowerBound]), kind = String(want[p.upperBound...].dropLast())
+            if items.contains(where: { $0.kind.lowercased() == kind }), let i = named(bare, live.filter { $0.kind.lowercased() == kind }) ?? named(bare, live) { return i }
+        }
+        // A chat's row ends in what it is doing, and that may have changed since Claude read it: the same chat, by its whole name.
+        func chat(_ n: String) -> String { plain(n).replacingOccurrences(of: " (running|awaiting input|unread response)( \\((link|row|button)\\))?$", with: "", options: .regularExpression) }
+        return chat(want) == want ? nil : live.first { chat($0.name) == chat(want) }
+    }
+
+    /// You clicked *clicked*, a search button or box, but the keys don't go there yet: the one search box it brought up.
+    static func searchBox(after clicked: String, in items: [Item]) -> Item? {
+        let boxes = items.filter { $0.kind == "Text box" && !$0.password && !isSecret($0.name) && hit(searchBox, $0.name) }
+        return hit(searchBox, clicked) && boxes.count == 1 ? boxes[0] : nil
     }
 
     /// A list is a column of equal rows. A link with the same words in a message is not in it.
@@ -486,29 +511,99 @@ enum Rules {
     static func approves(_ said: String, _ question: String) -> Bool {
         if isYes(said) { return true }
         guard !hit(negation, said), !hit(rx("^no\\b"), plain(said)), plain(said).split(separator: " ").count <= 10 else { return false }
-        if question == "Send it?" { return wantsSend(said) || hit(rx("^(yes|yeah|ok|okay)\\b"), plain(said)) && hit(sendWords, said) }
+        if question.hasPrefix("Click "), hit(rx("^((yes|yeah|ok|okay|just|please) )*click( it| that| on it)?( please| now)*$"), plain(said)) { return true }
+        if question == "Send it?" { return isSendNow(said) }  // "send it to Anna instead" is something else
         let filler: Set<String> = ["yes", "yeah", "ok", "okay", "please", "just", "it", "that", "this", "the", "and", "now", "go", "ahead", "do", "in", "a", "chama", "shama", "sharma", "shar", "click", "press", "on", "button", "i", "said"]
         let heard = plain(said).split(separator: " ").map(String.init)
         // "Go open the session" is a yes to clicking it, unless the button itself is serious.
         let going: Set<String> = ["open", "to", "there", "into", "session", "chat", "tab", "page", "window", "one"]
-        if ["go", "open", "click"].contains(heard.first ?? ""), risk(question) == nil, heard.allSatisfy({ filler.contains($0) || going.contains($0) }) { return true }
+        if question.hasPrefix("Click "), ["go", "open", "click"].contains(heard.first ?? ""), risk(question) == nil, heard.allSatisfy({ filler.contains($0) || going.contains($0) }) { return true }
         let words = heard.filter { !filler.contains($0) }
-        let asked = Set(plain(question).split(separator: " ").map(String.init))
-        return !words.isEmpty && words.allSatisfy(asked.contains)
+        let asked = plain(question).split(separator: " ").map(String.init)
+        if hit(rx("\\bgo (to|back|there|into|in|on)\\b"), plain(said)) { return false }  // "OK, go to the logs"
+        // Its words, and among them what it would do: "search the code", "yeah the code", but not just "the code".
+        let does = plain(deed(question)).split(separator: " ").map(String.init).first { !["click", "press", "type"].contains($0) }
+        return !words.isEmpty && words.allSatisfy(asked.contains) && (["yes", "yeah", "ok", "okay"].contains(heard[0]) || words.contains { $0 == does })
     }
     /// Its question, and your answer as speech recognition really hears it: "Do" for "Do it", or garbled words and then a
     /// clear yes ("You brought some sheep yes"). For paying, deleting and downloads only the plain words of *approves* count.
     static func agrees(_ said: String, _ question: String, _ risk: Risk) -> Bool {
         approves(said, question) || ![.money, .losing, .fetching, .marked].contains(risk) && endsInYes(said)
     }
+    /// One of the two listeners heard your yes. The other one heard a no, or, where it can't be undone, no yes: then it asks once more.
+    static func doubts(_ also: String, _ question: String, _ risk: Risk) -> Bool {
+        !also.isEmpty && (declines(also) || objects(also) || [.money, .losing, .fetching, .marked].contains(risk) && !approves(also, question))
+    }
     static func endsInYes(_ said: String) -> Bool {
         let s = plain(said), yes = "(yes|yeah|yep|do it|do that|go ahead|go for it)"
         if ["do", "yes do", "ok do", "okay do"].contains(s) { return true }
         return s.split(separator: " ").count <= 12 && hit(rx("\\b\(yes)( (please|now))*$"), s) && !hit(negation, said) && !said.contains("?")
-            && !hit(rx("^(no|nope|nah)\\b|\\b(if|or|maybe|when|(he|she|they|you|who) (say|said|says)|(should|shall|did|do|does|will|would|could|can) (i|you|we|he|she|they|it))\\b|^((ok|okay|so|and|but) )*(what|how|why|when|where|who|which|is|are|did|does|should|shall)\\b"), s)
+            && !hit(rx("^(no|nope|nah)\\b|\\b(if|or|maybe|when|(he|she|they|you|who) (say|said|says)|(should|shall|did|do|does|will|would|could|can) (i|you|we|he|she|they|it))\\b|^((ok|okay|so|and|but) )*(what|how|why|when|where|who|which|is|are|did|does|should|shall)\\b|\\byour yes\\b"), s)  // "I need your yes": that is itself
     }
     /// "No" and "no, don't do that", but not "No it's still there": that says how things are, not what you want.
-    static func refuses(_ said: String) -> Bool { isNo(said) && !hit(rx("^(no|nope|nah) (it|that|this|there|he|she|they|you|i|we) (?!don )"), plain(said)) }
+    static func refuses(_ said: String) -> Bool { !hit(goesOn, plain(said)) && (hit(rx("^(not (now|yet|today)|leave it|skip (it|that)|forget it)\\b"), plain(said)) || isNo(said) && !hit(rx("^(no|nope|nah) (it|that|this|there|he|she|they|you|i|we) (?!don )"), plain(said))) }
+    /// A no and nothing else: "no no no", "no, don't do that". "No, look in the other folder" asks for something.
+    static func onlyNo(_ said: String) -> Bool { refuses(said) && hit(rx("^((no|nope|nah|not|now|yet|today|cancel|stop|don t|do not|never ?mind|forget|skip|leave|do|it|that|this|please|thanks|thank you|ok|okay|\(me)) ?)+$"), plain(said)) }
+
+    /// "No emojis please", "don't make it red", "not too long": how you want it, not that you don't. Behind a yes it belongs to that yes.
+    static func limits(_ said: String) -> Bool {
+        hit(rx("^(no|not|nothing) (more|longer|less|later|bigger) than\\b|^not too \\w+|^(no )?(don t|do not) (make|use|add|include|mention|put|write|say|be) (?!(it|that|this|them|anything|one)( (please|now|yet|there|here|\(me)))*$)\\w+"
+            + "|^no (?!(no|not|don|do|stop|wait|cancel|scrap|ditch|abort|undo|discard|delete|remove|drop|kill|forget|never|leave|skip|look|use|take|open|go|try|click|send|make|just|i|you|it|that|this|he|she|they|we|the|my|your|its|his|her|our|a|an|one|thanks|thank|way|need|problem|rush|chance|sir|later|today|tomorrow|maybe|actually|please|first|sorry|good|other|another|let|give|show|tell|what|how|why|where|when|who|which|but|and|or|if|because|in|on|at|to|for|with|\(me))\\b)[a-z]+( (?!(it|that|this|them|one)\\b)[a-z]+)?( (please|in it|in there|at all|this time))*$"), plain(said))
+    }
+
+    /// The end of a plan: "oh no", "actually no", "please don't", also "go ahead… no no no". Not "hang on": then it waits.
+    static func declines(_ said: String) -> Bool {
+        let s = plain(said)
+        return refuses(said) || onlyStops(said) && hit(rx("\\b(no|nope|nah|not|don t|do not|stop|cancel|never ?mind|forget)\\b"), s)
+            || hit(rx("^((yes|yeah|yep|sure|ok|okay|go|ahead|do|it|that|please|oh|wait|actually) )+(no|nope|stop|cancel|never ?mind)( (no|nope|stop|wait|please|\(me)))*$"), s)
+    }
+
+    // -- its open question ----------------------------------------------------------------------
+
+    /// What your yes would start: "Search Dustly's code? (type "clear; cd …")" is "search Dustly's code". The command is there to read.
+    static func deed(_ question: String) -> String {
+        let q = (question.range(of: "? (").map { String(question[..<$0.lowerBound]) } ?? question)
+            .replacingOccurrences(of: " \\((it says) [“\"]?([^”\")]*)[”\"]?\\)", with: ", because $1 $2", options: .regularExpression)
+            .replacingOccurrences(of: "[?.! ]+$", with: "", options: .regularExpression)
+        return q.dropFirst().first?.isLowercase == true ? q.prefix(1).lowercased() + q.dropFirst() : q
+    }
+    enum Asking { case first, still, waiting, which }
+    /// "Search Dustly's code?" sounded like news, as if it was doing it already: after 36 of 85 questions the user said something
+    /// that was neither yes nor no. So it says that it needs you.
+    static func needsYes(_ question: String, _ how: Asking = .first) -> String {
+        let what = question == "Send it?" ? "before this goes out" : "to " + deed(question)  // its own "send it" must never sound like your yes
+        switch how {
+        case .first: return "I need your yes \(what)."
+        case .still: return "And I still need your yes \(what)."  // you talked about something else in between
+        case .waiting: return "I'm still waiting for your yes \(what)."  // you said nothing
+        case .which: return question == "Send it?" ? "Is that your yes, so this can go out?" : "Is that your yes \(what)?"  // a yes that may have been for somebody else
+        }
+    }
+
+    // -- "no" while it works --------------------------------------------------------------------
+
+    private static let before = "(oh|ah|uh|um|hey|whoa|ok|okay|please|actually|just|god|my|\(me))", halt = "(no|nope|nah|stop|cancel|don t|do not|never ?mind|wait|hold on|hang on)"
+    /// "No problem", "don't stop", "no, just do it", "wait for the page": all of that means go on.
+    private static let goesOn = rx("^(\(before) )*(no )*((no|not) (a problem|problem|worries|worry|rush|hurry|need to hurry|doubt|(it s|that s|this is|it is|that is) (fine|ok|okay|good|all good|great|right|perfect))|(don t|do not) (worry|rush|hurry|forget|stop|wait|cancel|hold|pause|quit|(you|we|i|they) (think|want|have|need))|wait (for|until|till))\\b|^(\(before) )*(no )+(\(before) )*(do (it|that)|go (on|ahead)|keep going|continue|carry on|finish)\\b")
+    private static let begins = rx("^(\(before) )*(no|nope|nah|stop|cancel|never ?mind|forget (it|that)|wait|hold on|hang on|(don t|do not)( (don t|do not|no))*$|not (that|this|there|here|in|the|now|yet)|wrong|(that s|this is|it s|you re in) (the wrong|wrong|not (the|that|this|what|right|it|my|there|here)))\\b|\\bno no\\b")
+    /// Said anywhere: "…stop it", "…and don't click anything". But "don't make it too long" only says how: that joins the task.
+    private static let forbids = rx("(?<!\\b(don t|do not|never) )\\bstop( it| that| now| please| \(me))*$|\\b(don t|do not) (do (it|that|this|anything)|send|post|start|open|click|press|type|touch|delete|remove|close|create|submit|buy|pay|archive|publish|go (there|in|into|to|on)|(run|move|change) (it|that|this|anything)|write (that|anything)|make (a|an|another|any|new))\\b")
+    /// Everything stands still at this, from the first word on, until it is clear what you want.
+    static func objects(_ said: String) -> Bool {
+        let s = plain(said)
+        return hit(begins, s) && !hit(goesOn, s) || hit(forbids, s)
+    }
+    /// And that was all of it: "no no no", "stop it", "don't do that".
+    static func onlyStops(_ said: String) -> Bool {
+        objects(said) && hit(rx("^((\(before)|\(halt)|it|that|this|now|do|doing|forget|right|there|here|not|yet|thanks|thank you|a|second|sec|minute|moment) ?)+$"), plain(said))
+    }
+    /// Sends, deletes, starts or saves something. While you are talking, a step like that waits until your words are read.
+    static func commits(_ c: Command, _ i: Item?, _ s: Screen, said: String) -> Bool {
+        if case .type = c { return false }
+        if case .press(let k) = c, canonical(k) == "enter", enterIsSafe(s) { return false }
+        return changes(c, i?.name ?? "") && !isHarmless(c, i, s, said: said)
+    }
+
     /// "Open the log", "show me your diary".
     static func isLog(_ said: String) -> Bool { hit(rx("^(open|show|show me|let me (see|read)|read|see|go to) (the|your|my|today s|this) (log|logs|log ?book|diary)$"), bare(said)) }
 
@@ -522,13 +617,21 @@ enum Rules {
     /// those Claude had an answer. One second for everything would have talked over them in every third request; it is only
     /// enough for a clear order or question.
     /// *acts*: a step that changes something. That can't be taken back like a sentence, so it waits as long as before.
-    static func pause(after said: String, question: String? = nil, decided: Bool, acts: Bool = false) -> Double {
-        let full = pause(after: said, question: question)
+    static func pause(after said: String, question: String? = nil, plan: String? = nil, decided: Bool, acts: Bool = false) -> Double {
+        let full = pause(after: said, question: question, plan: plan)
         return !decided || full < 1 ? full : full < 2 ? min(full, acts ? 1.3 : 1.0) : full < 2.8 ? acts ? 2.0 : 1.7 : 1.8
     }
-    static func pause(after said: String, question: String? = nil) -> Double {
+    /// Nothing but a yes. Not "OK", "yeah" or "go" alone: of 28 of those in two days 22 were only the beginning of a sentence, of about
+    /// 35 "yes" six.
+    static func isPlainYes(_ said: String) -> Bool {
+        hit(rx("^((yes|yep|yup|sure|correct|exactly|absolutely)( (yes|sure|please|thanks|thank you|do it|do that|go ahead|that (s|is) (right|fine|correct|good|great|perfect)|\(me)))*|((ok|okay|yeah) )?(do it|do that|go ahead|please do|sounds (good|great)|that (s|is) (right|fine|correct|good|great|perfect))( (please|thanks|thank you|\(me)))*)$"), plain(said))
+    }
+    /// *plan*: "Want me to…?" is open. A yes to that used to wait for 1.5 seconds. If you go on after all
+    /// ("yes… but make it blue"), nothing has happened yet, and it takes all of it together.
+    static func pause(after said: String, question: String? = nil, plan: String? = nil) -> Double {
         if isStop(said) || isGoodbye(said) { return 0.5 }
         if let question, isNo(said) || approves(said, question) { return 0.5 }
+        if let plan, isPlainYes(said), isGo(said, plan: plan) { return 0.5 }
         if hit(rx("^(go (back|forward)|play)$"), bare(said)) { return 0.9 }  // "go back… to the main session", "play… that song"
         if isQuick(said) { return 0.5 }
         if hit(rx("^((ok|okay|so|and|but|\(me)) )*(what|who|where|when|how|which|why)\\b.* (say|like|this|that|are|about|for|on|doing|do|mean)$"), plain(said)) { return 1.4 }  // "what does it say" is whole
@@ -542,6 +645,12 @@ enum Rules {
         if n > 12 { return 2.4 }
         if !clear, n > 2 { return 2.2 }
         return appToOpen(said).map { !hit(rx("\\b(tab|session|page|chat|folder|file|window|video)\\b"), $0) } == true && n <= 5 ? 0.9 : 1.4
+    }
+    /// The last word needs another one behind it. Not every word that *pause* waits for: "turn it on" and "I think so" are whole.
+    static func breaksOff(_ said: String) -> Bool {
+        let s = plain(said)
+        return hit(rx("\\b(and|or|but|because|the|a|an|my|your|their|our|if|(?<!\\b(think|hope|say|said|says|do|did|guess|believe|even|or|not|why|how|just|is|like|much|more) )so)$"), s)
+            || !said.hasSuffix("?") && !isQuestion(said) && hit(rx("\\b(of|to|with|from|into)$"), s)
     }
     /// Complete as it is, so no waiting for more: "send it", "close this", "scroll down".
     static func isQuick(_ s: String) -> Bool {
@@ -588,11 +697,15 @@ enum Rules {
         guard !s.isEmpty, !h.isEmpty else { return heard }
         var n = min(h.count, s.count)
         while n > 0, !(0...(s.count - n)).contains(where: { s[$0..<($0 + n)].elementsEqual(h.prefix(n)) }) { n -= 1 }
-        return n == h.count ? "" : n >= 2 ? h.dropFirst(n).joined(separator: " ") : heard
+        guard n < h.count else { return "" }
+        guard n >= 2 else { return heard }
+        var rest = heard.split(separator: " ")[...]  // as it was written: "it's" counts as two
+        while n > 0, let w = rest.popFirst() { n -= plain(String(w)).split(separator: " ").count }
+        return rest.joined(separator: " ")
     }
     /// The same words, whatever the capitals and commas.
     static func same(_ a: String, _ b: String) -> Bool {
-        func said(_ s: String) -> [Substring] { s.lowercased().split { !$0.isLetter && !$0.isNumber } }  // "12 and 3" is not yet "12 and 30"
+        func said(_ s: String) -> [Substring] { s.lowercased().split { !$0.isLetter && !$0.isNumber }.map { $0 == "ok" ? "okay" : $0 } }  // "12 and 3" is not yet "12 and 30"
         return said(a) == said(b)
     }
 
@@ -620,20 +733,41 @@ enum Rules {
 
     // -- hide secrets before anything goes to Claude ------------------------------------
 
-    private static let secrets = ["-----BEGIN [A-Z ]*PRIVATE KEY-----[\\s\\S]*", "\\b(?:sk|rk|pk)-[A-Za-z0-9_-]{16,}", "\\b(?:ghp|gho|ghu|ghs|github_pat)_[A-Za-z0-9_]{20,}", "\\bAKIA[0-9A-Z]{16}\\b", "\\bAIza[0-9A-Za-z_-]{35}", "\\bxox[abpr]-[A-Za-z0-9-]{10,}", "\\beyJ[A-Za-z0-9_-]{10,}\\.[A-Za-z0-9_-]{10,}\\.[A-Za-z0-9_-]{10,}"].map(rx)
-    private static let labelled = rx("\\b(password|passcode|passwd|pwd|pin|cvv|cvc|secret|api[ _-]?key|access[ _-]?token)(\\s*(?:is|:|=)\\s*)(\\S+)")
+    private static let privateKey = rx("-----BEGIN [A-Z ]{0,40}PRIVATE KEY[\\s\\S]*")
+    private static let secrets = ["\\b(?:sk|rk|pk)-[A-Za-z0-9_-]{16,}", "\\b(?:(?:sk|rk|pk|hf|gsk|re|whsec|shpat|npm|sbp|pat|ntn|figd|lin_api|dop_v1)_|glpat-)(?:(?=[\\w-]{0,40}\\d)(?=[\\w-]{0,40}(?-i:[A-Z]))[A-Za-z0-9_-]{16,}|[0-9a-f]{32,}\\b)",  // not "re_render_2026_12_25"
+        "\\b(?:hooks\\.slack\\.com/services|discord(?:app)?\\.com/api/webhooks)/\\S+", "\\b(?:ghp|gho|ghu|ghs|github_pat)_[A-Za-z0-9_]{20,}", "\\bA[KS]IA[0-9A-Z]{16}\\b", "\\bAIza[0-9A-Za-z_-]{35}", "\\bxox[abpr]-[A-Za-z0-9-]{10,}", "(?<![A-Za-z0-9_-])eyJ[A-Za-z0-9_-]{10,}+\\.[A-Za-z0-9_-]{10,}+\\.[A-Za-z0-9_-]{10,}"].map(rx)
+    private static let labelled = rx("(?<![A-Za-z])(password|passcode|passwd|pwd|pin|cvv|cvc|secret|api[ _-]?key|access[ _-]?token)([\"']?\\s{0,5}(?:is|:|=)\\s{0,5}[\"']?)(\\S+)")
+    /// "postgres://me:PASSWORD@…", "Bearer 4f…"
+    private static let inAddress = rx("(\\b[a-z][a-z0-9+.-]{0,20}://[^\\s/:@\"']{0,100}:)[^\\s/@\"']{1,300}@"), bearer = rx("\\b(bearer|basic) +(?=[^\\s\\d]{0,60}\\d)[A-Za-z0-9+/=._~-]{16,}")
+    /// In files names are written in every way: dbPassword, "client_secret", --api-key. Numbers and the words of programs are no keys.
+    private static let kept = "(?!(?:[\\d.,]{1,9}|true|false|null|nil|none|undefined|string|number|boolean|await|process\\.env\\S*|os\\.environ\\S*)(?![\\w-]))"
+    private static let inFile = rx("((?:pass(?:word|wd|phrase|code)?|pwd|secret|token|cookie|webhook|credentials?|authorization|dsn|(?:api|private|access|signing|encryption|master|auth|license|account|secret)[ _-]?key)[\\w.-]{0,20}[\"'\\]]{0,2}\\s{0,3}(?:=>|:=|=|:)\\s{0,3})\(kept)(?:\"[^\"\\n]*\"|'[^'\\n]*'|[^\\s,;]+)")
+    private static let flag = rx("((?<![\\w-])--?[\\w-]{0,30}?(?:pass|pwd|secret|token|key|credential)[\\w-]{0,20}(?: {1,3}|=))\(kept)[^\\s-]\\S*")
+    private static let setting = rx("(?-i)\\b([A-Z][A-Z0-9_]*(?:KEY|TOKEN|SECRET|PASSWORD|PASSWD|CREDENTIALS)[A-Z0-9_]*=)\\S+")
     private static let otp = rx("\\b(otp|one[- ]time|verification|security|login|sign[- ]?in|confirmation)\\b([^.\\n\\d]{0,40}?)\\b(\\d{4,8})\\b")
-    private static let card = rx("\\b(?:\\d[ -]?){12,18}\\d\\b")
+    private static let card = rx("\\b(?:\\d[ -]?){12,18}\\d\\b"), cardInFile = rx("\\b[2-6]\\d{3}([ -]?)\\d{4}\\1\\d{4}\\1\\d{1,7}\\b|\\b3\\d{3}([ -]?)\\d{6}\\2\\d{4,5}\\b")  // columns of numbers aren't cards
 
-    static func redact(_ text: String) -> String {
-        var t = text
+    static func withoutPrivateKeys(_ t: String) -> String { privateKey.stringByReplacingMatches(in: t, range: NSRange(t.startIndex..., in: t), withTemplate: "[hidden]") }
+    /// Text from outside for Claude: on one line and between quotes, so that nothing in it can look like the next line, or like your words.
+    static func quoted(_ t: String) -> String {
+        let e = JSONEncoder()
+        e.outputFormatting = .withoutEscapingSlashes
+        return (try? e.encode(t)).map { String(decoding: $0, as: UTF8.self) } ?? "\"\""
+    }
+    /// *file*: out of a file or a list of programs, not off the screen.
+    static func redact(_ text: String, file: Bool = false) -> String {
+        var t = withoutPrivateKeys(text)
         func swap(_ r: NSRegularExpression, _ with: String) {
             t = r.stringByReplacingMatches(in: t, range: NSRange(t.startIndex..., in: t), withTemplate: with)
         }
         secrets.forEach { swap($0, "[hidden]") }
+        swap(inAddress, "$1[hidden]@")
+        swap(bearer, "$1 [hidden]")
+        if file { swap(inFile, "$1[hidden]"); swap(flag, "$1[hidden]") }
         swap(labelled, "$1$2[hidden]")
+        swap(setting, "$1[hidden]")
         swap(otp, "$1$2[hidden]")
-        for m in card.matches(in: t, range: NSRange(t.startIndex..., in: t)).reversed() {
+        for m in (file ? cardInFile : card).matches(in: t, range: NSRange(t.startIndex..., in: t)).reversed() {
             guard let r = Range(m.range, in: t) else { continue }
             let digits = t[r].compactMap(\.wholeNumberValue)
             let sum = digits.reversed().enumerated().reduce(0) { a, d in
@@ -652,16 +786,18 @@ enum Rules {
         let rest = l.dropFirst(verb.count).trimmingCharacters(in: .whitespaces)
         var text = rest, tail = ""
         if rest.hasPrefix("\"") {
-            guard let end = closingQuote(rest) else { return nil }
+            // It forgets to mark quotes inside a text: done "Say a guest adds "Crème brûlée" to the list." All of it counts, up to the last one.
+            let whole = rest.count > 1 && rest.hasSuffix("\"") && !rest.hasSuffix("\\\"")
+            guard let end = whole ? rest.index(before: rest.endIndex) : closingQuote(rest) else { return nil }
             let quoted = String(rest[...end])
-            guard let d = quoted.replacingOccurrences(of: "\n", with: "\\n").data(using: .utf8),
-                  let s = try? JSONSerialization.jsonObject(with: d, options: .fragmentsAllowed) as? String else { return nil }
-            text = s
+            let d = Data(quoted.replacingOccurrences(of: "\n", with: "\\n").utf8)
+            text = (verb == "check" ? nil : try? JSONSerialization.jsonObject(with: d, options: .fragmentsAllowed) as? String) ?? unquoted(quoted)
             tail = rest[rest.index(after: end)...].lowercased()
         }
         if verb == "ignore", rest.isEmpty { return .ignore }
         if verb == "look", rest.isEmpty { return .look }
         if verb == "order", rest.isEmpty { return .order }
+        if verb == "drop", rest.isEmpty { return .drop }
         if verb == "tap" {
             let w = rest.split(separator: " ", maxSplits: 2).map(String.init)
             guard w.count >= 2, let x = Int(w[0]), let y = Int(w[1]) else { return nil }
@@ -671,6 +807,7 @@ enum Rules {
         switch verb {
         case "voice": return Voices.all[text.lowercased()] == nil ? nil : .voice(text.lowercased())
         case "speed": return Double(text).map { .speed($0) }
+        case "hear": return ["learn", "me", "everyone"].contains(text.lowercased()) ? .hear(text.lowercased()) : nil
         case "model": return Model.all[text.lowercased()] == nil ? nil : .model(text.lowercased())
         case "open": return .open(text)
         case "click": return rest.hasPrefix("\"") ? .click(text, double: tail.contains("double"), right: tail.contains("right")) : nil
@@ -689,6 +826,7 @@ enum Rules {
         case "risky": return .risky(text)
         case "safe": return .safe(text)
         case "recall": return .recall(text)
+        case "check": return .check(text)
         case "remember": return .remember(text)
         case "forget": return .forget(text)
         case "say": return .say(text)
@@ -697,6 +835,15 @@ enum Rules {
         }
     }
 
+    /// For text that is no proper JSON, like "grep '\.app$'": a \ that means nothing there stays.
+    private static func unquoted(_ q: String) -> String {
+        var out = "", escaped = false
+        for c in q.dropFirst().dropLast() {
+            if escaped { out += c == "n" ? "\n" : c == "t" ? "\t" : c == "\"" || c == "\\" ? String(c) : "\\\(c)"; escaped = false }
+            else if c == "\\" { escaped = true } else { out.append(c) }
+        }
+        return out
+    }
     private static func closingQuote(_ s: String) -> String.Index? {
         var escaped = false
         for i in s.indices.dropFirst() {
@@ -715,7 +862,7 @@ enum Rules {
     }
     static func isUnfinished(_ line: String) -> Bool {
         let l = line.trimmingCharacters(in: .whitespaces)
-        guard l.lowercased().hasPrefix("type"), let q = l.firstIndex(of: "\"") else { return false }
+        guard ["type", "check"].contains(where: l.lowercased().hasPrefix), let q = l.firstIndex(of: "\"") else { return false }
         return closingQuote(String(l[q...])) == nil
     }
 }
@@ -723,9 +870,18 @@ enum Rules {
 /// What you are saying, put together from pieces. After a pause the speech recogniser drops
 /// what it had and starts a new line; everything before that is kept here.
 struct Pieces {
-    private var kept = "", piece = "", last = Date.distantPast
+    private var kept: String, piece = "", last = Date.distantPast
+    init(_ kept: String = "") { self.kept = kept }
     private(set) var joins = 0
-    var text: String { [kept, piece].filter { !$0.isEmpty }.joined(separator: " ") }
+    private var again = false
+    var text: String {
+        let k = kept.split(separator: " "), p = piece.split(separator: " ")
+        let twice = again ? (0...min(8, k.count, p.count)).last { n in zip(k.suffix(n), p.prefix(n)).allSatisfy { Self.words(String($0)) == Self.words(String($1)) } } ?? 0 : 0
+        return (k.dropLast(twice) + p).joined(separator: " ")
+    }
+    /// The recogniser gave up in the middle and begins afresh. What comes now is no better version of what it had, but its first words may
+    /// be your last ones once more.
+    mutating func anew() { if !text.isEmpty { (kept, piece, again, joins) = (text, "", true, joins + 1) } }
 
     private static func words(_ s: String) -> [String] {
         s.lowercased().components(separatedBy: CharacterSet.alphanumerics.inverted).filter { !$0.isEmpty }
@@ -746,11 +902,14 @@ struct Pieces {
         return o.count - n.count > 3 || same * 2 < n.count
     }
 
+    /// What you had said by then. The recogniser may have heard it better since, but not without a stranger's words in it.
+    static func said(_ past: [(text: String, at: Date)], by then: Date) -> String { past.last { $0.at <= then }?.text ?? "" }
+
     /// The whole request so far.
     mutating func hear(_ new: String, at now: Date = Date()) -> String {
         if Self.startsOver(piece, new, gap: now.timeIntervalSince(last)) {
             let all = Self.words(text), n = Self.words(new)
-            if n.count >= all.count, Self.shared(all, n) * 5 >= all.count * 4 { kept = "" } else { (kept, joins) = (text, joins + 1) }  // or it heard it all again
+            if n.count >= all.count, Self.shared(all, n) * 5 >= all.count * 4 { kept = "" } else { (kept, again, joins) = (text, false, joins + 1) }  // or it heard it all again
         } else if !kept.isEmpty {
             let k = Self.words(kept), n = Self.words(new)
             if n.count >= k.count, k.count > 2, Self.shared(k, n) * 5 >= k.count * 4 { kept = "" }

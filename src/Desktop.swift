@@ -308,7 +308,7 @@ enum Desktop {
         }
         let n = read(el)
         let kind = kinds[n.role] ?? "Button"
-        return Item(name: n.name.isEmpty ? what : n.name, kind: kind, password: n.sub == "AXSecureTextField", frame: CGRect(origin: p, size: .zero), ref: el)
+        return Item(name: Rules.tapped(n.role, n.name, called: what), kind: kind, password: n.sub == "AXSecureTextField", frame: CGRect(origin: p, size: .zero), ref: el)
     }
 
     static func type(_ text: String, enterIsSafe: Bool, _ s: Screen) -> Bool {

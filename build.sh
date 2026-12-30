@@ -11,6 +11,7 @@ swift build -c release --scratch-path "$work" 2>&1 | grep -E 'error|Build comple
 cp "$work/release/Chama" Chama.app/Contents/MacOS/Chama
 # FluidAudio's word list for another voice (GPL and CC BY-SA) is not used here, so it stays out of the app.
 cp LICENSE NOTICE tools/caramel_server.py tools/caramel.sb Chama.app/Contents/Resources/
+swiftc -O helper/ps.swift -o Chama.app/Contents/Resources/ps
 cat > Chama.app/Contents/Info.plist <<'P'
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
@@ -19,7 +20,7 @@ cat > Chama.app/Contents/Info.plist <<'P'
 <key>CFBundleName</key><string>Chama</string>
 <key>CFBundleExecutable</key><string>Chama</string>
 <key>CFBundlePackageType</key><string>APPL</string>
-<key>CFBundleShortVersionString</key><string>0.29</string>
+<key>CFBundleShortVersionString</key><string>0.35</string>
 <key>CFBundleVersion</key><string>1</string>
 <key>LSMinimumSystemVersion</key><string>15.0</string>
 <key>LSUIElement</key><true/>

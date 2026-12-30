@@ -35,10 +35,25 @@ def main(day):
     t = lambda e: e["at"][11:19]
     show("failed steps", [f'{t(e)} #{e["request"]} {e.get("app")}: {str(e.get("what"))[:120]} {e.get("why", "")}' for e in k["did"] if not e.get("ok", True)])
     show("questions it asked", [f'{t(e)} #{e["request"]} {e.get("text")}' for e in k["asked"]])
+    took, again = collections.Counter(e.get("taken as") for e in k["answered"]), collections.Counter(e.get("after") for e in k["asked again"])
+    if k["asked"] or again: show("how its questions ended", [f'{len(k["asked"])} asked. Your words after one: {took["yes"]} yes, {took["no"]} no, {took["something else"]} something else. Asked again: {again["silence"]} after silence, {again["something else"]} after other words, {again["yes to what"]} "is that your yes?"'])
+    show("held back for your words (\"no\" while it worked)", [f'{t(e)} #{e["request"]} {e.get("what")}' for e in k["decided"] if e.get("decision") == "your words first"])
     show("answers it didn't take as yes or no", [f'{t(e)} "{e.get("text")}" to: {e.get("question")}' for e in k["answered"] if e.get("taken as") == "something else"])
     show("slowest first steps", [f'{e["after"]:.1f} s {t(e)} #{e["request"]} {str(e.get("what"))[:80]}' for e in sorted((e for e in k["did"] if "after" in e), key=lambda e: -e["after"])[:6]])
     show("slowest answers from Claude", [f'{e["first word"]:.1f} s to first word, {t(e)} #{e["request"]}, {e.get("tokens new", 0) + e.get("tokens reread", 0)} tokens in memory' for e in sorted(k["thought"], key=lambda e: -e.get("first word", 0))[:6]])
     show("errors, freezes and stops", [f'{t(e)} #{e["request"]} {e["kind"]} {e.get("text", e.get("seconds", ""))}' for e in k["error"] + k["stalled"] + k["stopped"]])
+    fit = [e["match"] for e in k["your voice"]]
+    show("only you: how well your voice fitted (its own usual value is in the lesson), and who else was noticed",
+        [f'lesson {t(e)}: usual {e.get("usual", 0):.2f}, {"kept" if e.get("kept") else "not kept, more than one voice"}' for e in k["voice learned"]]
+        + ([f"{len(fit)} requests: middle {statistics.median(fit):.2f}, lowest {min(fit):.2f}"] if fit else [])
+        + [f'somebody else {t(e)}: {e.get("match", 0):.2f}' for e in k["stranger"]])
+    both, flat = k["listeners"], lambda s: "".join(c for c in s.lower() if c.isalnum())
+    other, late = [e for e in both if flat(e["quick"]) != flat(e["good"])], [e for e in k["hearing"] if "ready" in e]
+    p90 = lambda x: sorted(x)[int(.9 * (len(x) - 1))]
+    if both: show("the two listeners: what went to Claude | word by word from the quick one | all at once from the good one",
+        [f'{len(both)} sentences, {len(both) - len(other)} heard the same; {sum(e["counts"] != "good" for e in other)} times of the rest the quick one counted']
+        + ([f'after your voice all of it was there within {statistics.median(e["ready"] for e in late):.2f} s, slow ones {p90([e["ready"] for e in late]):.2f} s; the quick one alone: {statistics.median(e["behind"] for e in late):.2f} and {p90([e["behind"] for e in late]):.2f} s'] if late else [])
+        + [f'{t(e)} "{e["text"]}" | "{e["quick"]}" | "{e["good"]}"' for e in other])
     print("\n-- last 7 days: requests / failed / asked / repeats / typical s / slow s / tokens / dollars")
     d = datetime.date.fromisoformat(day)
     for i in range(6, -1, -1):

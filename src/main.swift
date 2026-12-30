@@ -1,158 +1,30 @@
 // Chama for Mac: double-tap right Shift (or click the menu bar icon), then just talk.
-// It listens until you turn it off, say "stop listening", or two minutes go by without a
-// request. Speech is turned into text on this Mac.
+// It listens until you turn it off, say "stop listening", or five minutes go by without a
+// word. Speech is turned into text on this Mac.
 import AppKit
 import AVFoundation
 import Speech
-
-/// The open microphone: hands over what you said once you have finished, and at your first
-/// short pause already, so Claude can start thinking.
-final class Ears {
-    var partial: (String) -> Void = { _ in }, paused: (String) -> Void = { _ in }, said: (String) -> Void = { _ in }, failed: (String) -> Void = { _ in }
-    var question: String?, echo = "", onScreen: [String] = [], own: [String] = [], collecting = false
-    private(set) var lastWord = Date()
-    var talking: () -> Bool = { false }
-    private var selfHeard = false
-    var level: Float { mic.level }
-    /// An app, or a chat in the list on the screen, by its full name: no need to wait for more.
-    var known: (String) -> Bool = { _ in false }
-    private let mic = Mic(), recognizer = SFSpeechRecognizer(locale: Locale(identifier: "en-US"))
-    private let lock = NSLock()
-    private var request: SFSpeechAudioBufferRecognitionRequest?, task: SFSpeechRecognitionTask?
-    private var on = false, text = "", turn = 0, quickFailures = 0
-    private var pieces = Pieces(), stamp = 0
-    /// How many pauses the last request was put together over.
-    private(set) var joins = 0
-    var midSentence: Bool { !text.isEmpty }
-    /// How long it waited for words you were already saying.
-    private(set) var held = 0.0
-    /// From the end of your voice to the arrival of the last word. Nil: there was a sound after it, so nobody knows.
-    private(set) var late: Double?
-    private var sound = Float(0), soundAt = Date.distantPast
-    /// Names it should recognise: "Grok", not "Groot".
-    private let names = ["Chama", "Claude", "Sonnet", "Opus", "Grok", "ChatGPT"] + Array(Set(["/Applications", "/System/Applications"].flatMap {
-        ((try? FileManager.default.contentsOfDirectory(atPath: $0)) ?? []).filter { $0.hasSuffix(".app") }.map { String($0.dropLast(4)) }
-    })).sorted().prefix(50)
-
-    init() {
-        mic.changed = { [weak self] in self?.close(); self?.open() }
-    }
-
-    func open() {
-        guard !on else { return }
-        if let problem = mic.open({ [weak self] b in
-            guard let self else { return }
-            lock.lock()
-            request?.append(b)
-            sound += (mic.level - sound) * 0.25
-            if sound > 0.3 { soundAt = Date() }  // its own voice leaves at most 0.27
-            lock.unlock()
-        }) { return failed(problem) }
-        on = true
-        listen()
-    }
-
-    func close() {
-        guard on else { return }
-        on = false
-        stamp += 1
-        text = ""
-        deafen()
-        mic.close()
-    }
-
-    /// Deaf while Chama talks, so it doesn't answer itself.
-    func deafen() {
-        turn += 1
-        lock.lock(); request = nil; lock.unlock()
-        task?.cancel()
-        task = nil
-    }
-
-    /// Chama stopped talking: if it heard some of that, start clean.
-    func hush() {
-        guard text.isEmpty else { return }
-        if selfHeard { listen() } else { echo = "" }
-    }
-
-    /// *going on*: the recogniser gave up in the middle of what you are saying; keep that.
-    func listen(goingOn: Bool = false) {
-        if !talking() { echo = "" }
-        selfHeard = false
-        guard on, let recognizer, recognizer.isAvailable else { return }
-        deafen()
-        let r = SFSpeechAudioBufferRecognitionRequest(), mine = turn, began = Date()
-        r.requiresOnDeviceRecognition = true
-        // Your own names, then what is on the screen, then apps. It takes about a hundred.
-        r.contextualStrings = Array((own + onScreen + names).prefix(100))
-        if !goingOn { (text, pieces) = ("", Pieces()); stamp += 1 }
-        lock.lock(); request = r; lock.unlock()
-        task = recognizer.recognitionTask(with: r) { [weak self] result, error in
-            DispatchQueue.main.async {
-                guard let self, mine == self.turn else { return }
-                // It hears you while it talks; its own words, if any slip through, don't count.
-                let raw = result?.bestTranscription.formattedString ?? "", piece = Rules.withoutEcho(raw, self.echo)
-                if piece.isEmpty, !raw.isEmpty { self.selfHeard = true }
-                if !piece.isEmpty {
-                    let t = self.pieces.hear(piece)
-                    if Rules.same(t, self.text) { self.text = t }  // only a capital or a comma: the clock goes on
-                    if t != self.text {
-                        self.lastWord = Date()
-                        (self.text, self.quickFailures) = (t, 0)
-                        self.stamp += 1
-                        let now = self.stamp
-                        self.partial(t)
-                        DispatchQueue.main.asyncAfter(deadline: .now() + Rules.thinkAfter(t)) { if now == self.stamp { self.paused(t) } }
-                        DispatchQueue.main.asyncAfter(deadline: .now() + (self.collecting ? max(1.0, Rules.pause(after: t) - 0.5) : self.known(t) ? 0.5 : Rules.pause(after: t, question: self.question))) {
-                            if now == self.stamp { self.deliver() }
-                        }
-                    }
-                }
-                if error != nil || result?.isFinal == true {  // it gives up after long silences: start again
-                    if !self.text.isEmpty { return self.listen(goingOn: true) }  // the timer above decides when you are done
-                    self.quickFailures = Date().timeIntervalSince(began) < 1 ? self.quickFailures + 1 : 0
-                    if self.quickFailures > 5 { return self.failed("Speech recognition isn't working right now.") }
-                    DispatchQueue.main.asyncAfter(deadline: .now() + 0.3) { if mine == self.turn { self.listen() } }
-                }
-            }
-        }
-    }
-
-    /// Claude has something to say or do about exactly these words: now less silence is enough.
-    func decided(acts: Bool) {
-        guard on, !text.isEmpty, !collecting else { return }
-        let now = stamp, left = Rules.pause(after: text, question: question, decided: true, acts: acts) - Date().timeIntervalSince(lastWord)
-        DispatchQueue.main.asyncAfter(deadline: .now() + max(0, left)) { if now == self.stamp { self.deliver() } }
-    }
-
-    /// The recogniser can be over a second behind your voice. Handing over in between lost the words you were saying just then.
-    private func deliver(waited: Double = 0) {
-        lock.lock(); let s = soundAt; lock.unlock()
-        let now = stamp
-        if waited < 3, !Rules.isStop(text), Rules.stillTalking(sound: Date().timeIntervalSince(s), word: Date().timeIntervalSince(lastWord)) {
-            return DispatchQueue.main.asyncAfter(deadline: .now() + 0.15) { if now == self.stamp { self.deliver(waited: waited + 0.15) } }
-        }
-        held = waited
-        late = (0...3).contains(lastWord.timeIntervalSince(s)) ? lastWord.timeIntervalSince(s) : nil
-        let t = text
-        joins = pieces.joins
-        listen()
-        said(t)
-    }
-}
 
 final class App: NSObject, NSApplicationDelegate {
     private let work = DispatchQueue(label: "chama.brain")
     private var brain: Brain!
     private let ears = Ears(), voice = Voice()
     private let mic = Mute()  // F5: off for every app. `muted` is the other one: you said "mute", and it waits for "I'm back"
-    private var on = false, busy = false, allowed = false, lastRequest = Date()
+    private var on = false, busy = false, allowed = false, lastSign = Date()  // of life: your last word, or the end of what it did or said
+    /// Seconds without any sign of life until it turns itself off. It was two minutes since the last request you had *finished*, and long
+    /// instructions were cut off in the middle of a sentence.
+    static var quiet = 300.0
     private lazy var floor = Floor(voice)
+    private var open: String?, openAt = Date.distantPast  // the yes-or-no question that waits for you
+    private var remindAt: Date?, patience: Double?  // when it looks for something that is still open, if you say nothing
+    private var behind = false  // it had to say something else before that question: an "OK" until then is no yes
     private var waitsForYes = false, asked = "", flash = Date.distantPast  // flash: something was done at once, and it says so without a word
     private var chats: [Item] = []
     private var unfinished: (text: String, at: Date)?, front = "", handedOver = Date.distantPast, muted = false
     private var diary: Diary { brain.diary }
     private var draft: Draft?, collected: [String]?  // "listen first": what you said so far
+    private var lesson: Int?, lessons = 0  // it is learning your voice: the seconds it has
+    private var ignored = Date.distantPast  // when it noticed somebody who isn't you
     private var lastEsc = Date.distantPast, shiftDown = Date.distantPast, lastTap = Date.distantPast
     private let item = NSStatusBar.system.statusItem(withLength: NSStatusItem.variableLength)
 
@@ -209,21 +81,48 @@ final class App: NSObject, NSApplicationDelegate {
         voice.unspoken = { [weak self] in self?.show($0, hide: 6) }
         floor.noted = { diary.write($0, $1) }
         voice.changed = { [weak self] talking in
+            self?.ears.owner.talking = talking  // also while it is off: it would never learn a thing after that
             guard let self, on else { return }
             floor.changed(talking: talking)
             if talking { if bar.mode != .asking { state(.talking) } } else {
+                ears.fellSilent = Date()
                 idle()
-                DispatchQueue.main.asyncAfter(deadline: .now() + 0.8) { if self.on, !self.voice.speaking { self.ears.hush() } }
+                DispatchQueue.main.asyncAfter(deadline: .now() + 0.8) { if self.on, !self.voice.speaking, self.ears.fellSilent.timeIntervalSinceNow < -0.7 { self.ears.hush() } }
             }
         }
-        ears.known = { t in Desktop.app(for: t)?.rest == "" || Rules.chat(t, in: self.chats, seen: diary.chats, names: diary.spokenNames)?.sure == true }
+        ears.known = { [weak self] t in
+            guard let self else { return false }
+            return busy && Rules.onlyStops(t) || Desktop.app(for: t)?.rest == "" || Rules.chat(t, in: chats, seen: diary.chats, names: diary.spokenNames)?.sure == true
+        }
         ears.talking = { [weak self] in self?.voice.speaking ?? false }
+        ears.owner.noted = { diary.write($0, $1) }
+        ears.gaveUp = { diary.write("listened anew", ["after": $0]) }
+        ears.owner.unknown = { [weak self] in if self?.lesson == nil { self?.show("I don't know your voice through this microphone yet. Say “learn my voice”", hide: 8) } }
+        // You see it, in case it should ever take you for somebody else.
+        ears.other = { [weak self] in
+            guard let self else { return }
+            ignored = Date()
+            for s in [0, 5.1] { DispatchQueue.main.asyncAfter(deadline: .now() + s) { if self.on { self.state(self.bar.mode) } } }
+        }
+        ears.nobody = { [weak self] in
+            guard let self else { return }
+            drop()
+            brain.listen(nil)
+            let mine = front  // their words had made it wait for the rest of yours
+            front = ""
+            if mine.isEmpty { goOn(); idle() } else { heard(mine) }
+        }
         ears.partial = { [weak self] t in
             guard let self else { return }
-            if muted { return }
-            guard floor.takes(t, asking: ears.question != nil) else { return }  // you talk: it stops and listens. "OK": it goes on
+            if muted || lesson != nil { return }
+            remindAt = nil
+            guard floor.takes(t, asking: ears.question != nil && (!behind || voice.reached)) else { return }  // you talk: it stops and listens. "OK": it goes on
+            if busy {  // at a "no" it stands still at once, and you see that; the rest of your sentence decides
+                brain.listen(t)
+                if Rules.objects(t) { state(.listening) }
+            }
             // It took a breath for the end. What you say now belongs behind what you said before.
-            if front.isEmpty, let u = unfinished, Date().timeIntervalSince(u.at) < 8, u.text.count < 900 { front = u.text }
+            if front.isEmpty, let u = unfinished, Date().timeIntervalSince(u.at) < 8, u.text.count < 900 || Hears.known && Hears.onlyYou { front = u.text }  // a television goes on for ever, but this is you
             unfinished = nil
             if busy, front.isEmpty, !brain.touched, Date().timeIntervalSince(handedOver) < 5, !Rules.isStop(t), ears.question == nil {
                 front = asked
@@ -233,25 +132,53 @@ final class App: NSObject, NSApplicationDelegate {
             if let d = draft, !Rules.same(d.text, whole(t)) { drop() }
         }
         ears.paused = { [weak self] t in
-            guard let self, on, !muted, !busy, collected == nil, draft == nil, !floor.passes(t), !Rules.isGoodbye(t), !Rules.isListen(t), !Rules.isMute(t), Rules.instant(t)?.isSound != true else { return }
-            draft = Draft(whole(t), lastWord: ears.lastWord, missed: floor.unheard)
+            guard let self, on, !muted, !busy, lesson == nil, collected == nil, draft == nil, !floor.passes(t), !Rules.isGoodbye(t), !Rules.isListen(t), !Rules.isMute(t), Rules.instant(t)?.isSound != true else { return }
+            draft = Draft(whole(t), lastWord: ears.lastWord, missed: floor.unheard, also: ears.also.isEmpty ? "" : whole(ears.also))
             think(draft!)
         }
         ears.said = { [weak self] t in
             guard let self else { return }
+            defer { brain.listen(nil) }  // only now: what you said has reached it
+            if lesson != nil { return heard(t) }
             if ears.joins > 0, !muted { diary.write("joined", ["pieces": ears.joins + 1, "text": t]) }
             if ears.held > 0, !muted { diary.write("held", ["seconds": ears.held]) }
             if floor.passes(t) { return diary.write("let pass", ["text": t]) }
-            if let late = ears.late, !muted { diary.write("hearing", ["behind": late]) }  // how long the last word was on its way
-            heard(t)
+            if let late = ears.late, !muted { diary.write("hearing", ["behind": late, "ready": ears.done ?? late]) }  // how long the last word was on its way, and when all of it was there
+            if let m = ears.owner.match, !muted { diary.write("your voice", ["match": Double(m)]) }
+            if !muted, !ears.both.good.isEmpty { diary.write("listeners", ["quick": ears.both.quick, "good": ears.both.good, "counts": ears.both.counts, "text": t]) }
+            heard(t, also: ears.also)
         }
-        ears.failed = { [weak self] why in self?.turn(on: false); self?.show(why, hide: 5) }
+        bar.clicked = { [weak self] yes, hand in
+            guard let self, on, let shown = open else { return }
+            let now = Date(), t = yes ? "Yes" : "No"
+            diary.write("clicked", ["text": t, "question": shown, "hand": hand])
+            guard hand || !yes else { return speak("Please say yes out loud. I couldn't tell that this click was yours.") }
+            drop()
+            floor.answered()
+            voice.stop()
+            (front, unfinished) = ("", nil)
+            work.async { self.brain.pointed(at: shown, now) }
+            let d = Draft(t, lastWord: now)
+            think(d)
+            self.hand(over: d)
+        }
+        ears.failed = { [weak self] why in self?.turn(on: false, by: why); self?.show(why, hide: 5) }
         Timer.scheduledTimer(withTimeInterval: 1.0 / 24, repeats: true) { [weak self] _ in
-            if let self, on { floor.sound(ears.level) }
+            guard let self, on else { return }
+            floor.sound(ears.level)
+            if busy || voice.speaking || ears.midSentence { lastSign = Date() }
+            // Not at once: it may have come up right under your pointer.
+            live.ignoresMouseEvents = Date().timeIntervalSince(openAt) < 0.7 || bar.answer(at: bar.convert(live.convertPoint(fromScreen: NSEvent.mouseLocation), from: nil)) == nil
+            if busy, ears.sounding { brain.sounds() }
+            if let at = remindAt, Date() > at, !busy, !voice.speaking, !ears.midSentence, !muted, !mic.on, lesson == nil, collected == nil {
+                remindAt = nil
+                work.async { self.brain.remind() }
+            }
         }
         Timer.scheduledTimer(withTimeInterval: 5, repeats: true) { [weak self] _ in
-            guard let self, on, !busy, !voice.speaking, Date().timeIntervalSince(lastRequest) > (muted || mic.on ? 1800 : 120) else { return }
-            turn(on: false)
+            guard let self, on, Date().timeIntervalSince(lastSign) > (muted || mic.on || collected != nil ? max(1800, Self.quiet) : Self.quiet) else { return }
+            turn(on: false, by: "silence")
+            show("I stopped listening, it was quiet for a while. Double-tap right Shift to talk to me", hide: 8)
         }
         mic.changed = { [weak self] in self?.showMic() }
         if mic.on { showMic() }  // updated while muted
@@ -293,6 +220,7 @@ final class App: NSObject, NSApplicationDelegate {
         })
         Task {
             _ = await voice.load()
+            ears.second.load()
             await MainActor.run { if !self.on, !self.mic.on, !self.mic.behind { self.voice.speak("Hi, I'm Chama. Double tap the right Shift key, and just talk to me.") } }
         }
     }
@@ -304,11 +232,15 @@ final class App: NSObject, NSApplicationDelegate {
             let menu = NSMenu()
             menu.addItem(withTitle: "Double-tap right Shift to start or stop listening", action: nil, keyEquivalent: "")
             menu.addItem(withTitle: "Tap it once while I talk to cut me off", action: nil, keyEquivalent: "")
-            menu.addItem(withTitle: "Press Esc twice to stop what I'm doing", action: nil, keyEquivalent: "")
+            menu.addItem(withTitle: "Say “no” or “stop”, or press Esc twice, to stop what I'm doing", action: nil, keyEquivalent: "")
             menu.addItem(withTitle: "Press F5 to switch the microphone off or on, for every app", action: nil, keyEquivalent: "")
             menu.addItem(.separator())
             menu.addItem(withTitle: "Open my log: what I heard, said and did", action: #selector(openLog), keyEquivalent: "").target = self
-            if !mic.behind { menu.addItem(withTitle: mic.on ? "Microphone on" : "Microphone off", action: #selector(f5), keyEquivalent: "").target = self }
+            if !mic.behind {
+                menu.addItem(withTitle: mic.on ? "Microphone on" : "Microphone off", action: #selector(f5), keyEquivalent: "").target = self
+                let me = menu.addItem(withTitle: Hears.known ? "Listen only to me" : "Learn my voice, and listen only to me", action: allowed && !mic.on ? #selector(onlyMe) : nil, keyEquivalent: "")
+                (me.target, me.state) = (self, Hears.known && Hears.onlyYou ? .on : .off)
+            }
             menu.addItem(.separator())
             menu.addItem(withTitle: "Quit Chama", action: #selector(NSApplication.terminate(_:)), keyEquivalent: "q")
             item.menu = menu
@@ -327,18 +259,22 @@ final class App: NSObject, NSApplicationDelegate {
         show(mic.behind ? "Another Chama is open and listens, so I wait. Click my icon in the menu bar to talk to me instead" : "Double-tap right Shift, then just talk", hide: mic.behind ? 15 : 8)
     }
 
-    private func turn(on now: Bool) {
+    private func turn(on now: Bool, by why: String = "you") {
         guard on != now else { return }
         on = now
+        diary.write(now ? "on" : "off", ["by": why, "in the middle of": ears.midSentence])
+        live.ignoresMouseEvents = true
         voice.stop()
         floor.answered()
         drop()
         if busy { brain.halt() }
-        (ears.question, bar.mode, collected, ears.collecting) = (nil, .listening, nil, false)
+        (ears.question, ears.plan, bar.mode, collected, ears.collecting) = (nil, nil, .listening, nil, false)
+        (open, remindAt, ears.asks, bar.ask) = (nil, nil, false, nil)
         (unfinished, front, muted) = (nil, "", false)
+        if lesson != nil { lesson = nil; ears.owner.stopLearning() }
         ears.own = Array(diary.spokenNames.prefix(60))
         NSSound(named: now ? "Tink" : "Bottle")?.play()
-        if now { lastRequest = Date(); pill.orderOut(nil); state(.listening); if !mic.on { ears.open() } } else {
+        if now { lastSign = Date(); pill.orderOut(nil); state(.listening); if !mic.on { ears.open() }; work.async { self.brain.reopen() } } else {
             ears.close()
             if mic.on { state(.listening) } else { live.orderOut(nil) }  // while the microphone is off you see that, always
             if brain.claude.context > 40_000 { brain.renew() }
@@ -367,7 +303,7 @@ final class App: NSObject, NSApplicationDelegate {
             drop()
             (front, unfinished) = ("", nil)
         } else {
-            (muted, lastRequest) = (false, Date())
+            (muted, lastSign) = (false, Date())
             if on { ears.open() }
         }
         showMic()
@@ -378,20 +314,65 @@ final class App: NSObject, NSApplicationDelegate {
         if on || mic.on { state(on ? bar.mode : .listening) } else { live.orderOut(nil) }
     }
 
-    private func idle() { if on, !busy, !voice.speaking { state(ears.question == nil ? .listening : .asking) } }
+    private func idle() {
+        guard on, !busy, !voice.speaking else { return }
+        state(open == nil ? .listening : .asking)
+        remindAt = Date() + (patience ?? 20)
+    }
+    /// It needs a yes from you: that stays on the screen until you have answered.
+    private func waits(for question: String?, plan: Bool, patience p: Double?) {
+        (open, openAt, patience, waitsForYes) = (question, Date(), p, question != nil)
+        (ears.question, ears.plan, ears.asks, bar.brief) = (plan ? nil : question, plan ? question : nil, question != nil, plan)
+    }
 
     /// Only a yes-or-no question comes with words: you should see what you are agreeing to.
     private func state(_ m: Bar.Mode) {
         guard on || mic.on else { return }
         let off = mic.stillOpen.isEmpty ? "Mic off. F5 turns it on" : "Only I am muted. Other apps still hear \(mic.stillOpen.joined(separator: ", "))"
-        (bar.muted, bar.micOff) = (muted, mic.on)
-        (bar.mode, bar.text) = (m, mic.on ? (m == .asking ? (ears.question ?? "") + "  " : "") + off : m == .asking ? (ears.question ?? "") + "  Say yes or no" : muted ? "Muted. Say “I’m back”" : collected != nil ? "Say “go” when you're done" : "")
+        (bar.muted, bar.micOff, bar.mode, bar.ask) = (muted, mic.on, m, m == .asking && !mic.on ? open : nil)
+        bar.text = mic.on ? (m == .asking ? (open ?? "") + "  " : "") + off : m == .asking ? "" : muted ? "Muted. Say “I’m back”" : collected != nil ? "Say “go” when you're done" : lesson.map { "Keep talking: \($0) of \(Owner.seconds) seconds" } ?? (Date().timeIntervalSince(ignored) < 5 ? "Not your voice, so I'm ignoring it" : "")
         let screen = NSScreen.main?.visibleFrame ?? .zero, size = bar.size
         live.setFrame(NSRect(x: screen.midX - size.width / 2, y: screen.minY + 2, width: size.width, height: size.height), display: true)
         live.orderFrontRegardless()
     }
 
     private func drop() { if let d = draft { draft = nil; brain.drop(d) } }
+
+    // -- whom it listens to ---------------------------------------------------------------------
+
+    private func hear(_ whom: String) {
+        if whom == "everyone" { return onlyYou(false) }
+        if whom == "me", Hears.known { return onlyYou(true) }
+        lesson = 0
+        lessons += 1
+        let mine = lessons
+        speak("Talk to me for fifteen seconds, about anything, the way you always do. I'll tell you when I have it.")
+        ears.owner.learn { [weak self] l in
+            guard let self, mine == lessons, lesson != nil else { return }
+            switch l {
+            case .heard(let s): lesson = s; if !voice.speaking { state(.listening) }
+            case .learned: endLesson("Got it. From now on I only listen to you.")
+            case .mixed: endLesson("That sounded like more than one voice. Let's try again when it's just you.")
+            case .failed: endLesson("I couldn't learn it this time. Let's try again in a minute.")
+            }
+        }
+        DispatchQueue.main.asyncAfter(deadline: .now() + 75) { [weak self] in if let self, mine == lessons, lesson != nil { endLesson("I didn't hear enough of you. Let's try again later.") } }
+    }
+    private func endLesson(_ words: String) {
+        ears.owner.stopLearning()
+        (lesson, lastSign) = (nil, Date())
+        if on { ears.listen(); speak(words) }
+    }
+    private func onlyYou(_ yes: Bool) {
+        Hears.onlyYou = yes
+        if on, !mic.on { ears.owner.begin() }
+        diary.write("listens to", ["text": yes ? "only you" : "everyone"])
+        if on { speak(yes ? "Okay. Only you from now on." : "Okay. I'm listening to everyone again.") }
+    }
+    @objc private func onlyMe() {
+        if !Hears.known, !on { turn(on: true) }
+        hear(Hears.known && Hears.onlyYou ? "everyone" : "me")
+    }
 
     private func key(_ e: NSEvent) {
         if mic.behind { return }
@@ -411,18 +392,23 @@ final class App: NSObject, NSApplicationDelegate {
 
     // -- talking ------------------------------------------------------------------------------
 
-    private func heard(_ text: String) {
+    /// *also*: what the other listener understood. A "no" counts from either of them.
+    private func heard(_ text: String, also: String = "") {
         guard on else { return }
+        if lesson != nil {  // you talk so that it learns how you sound, not what you say
+            if Rules.isStop(text) { endLesson("Okay, I stopped.") }
+            return
+        }
         if muted {  // nothing of this is kept
             guard Rules.isUnmute(text) else { return }
-            (muted, lastRequest) = (false, Date())
+            (muted, lastSign) = (false, Date())
             state(.listening)
             return speak("I'm back.")
         }
         if Rules.isGoodbye(text) { return turn(on: false) }
-        lastRequest = Date()
+        lastSign = Date()
         if Rules.isNamed(text), Rules.instant(text) != nil { front = "" }  // "Chama, scroll down" stands by itself, whatever came before
-        if collected == nil, front.isEmpty, brain.sound(text, since: ears.lastWord) { return goOn() }
+        if collected == nil, front.isEmpty, brain.sound(text, since: ears.lastWord) { idle(); return goOn() }
         if !busy, collected == nil, !waitsForYes, Rules.isStop(text), Date().timeIntervalSince(floor.taken) < 10 {  // it has stopped already, and that was all
             drop()
             front = ""
@@ -433,6 +419,7 @@ final class App: NSObject, NSApplicationDelegate {
             drop()
             front = ""
             floor.silence("hush")
+            work.async { self.brain.hush() }
             return busy ? () : idle()
         }
         if Rules.isMute(text) {
@@ -442,9 +429,25 @@ final class App: NSObject, NSApplicationDelegate {
             return busy ? () : state(.listening)
         }
         if busy {
-            if Rules.isStop(text) { front = ""; return brain.halt() }
-            return brain.add(text)
+            if Rules.isStop(text) || Rules.onlyStops(text) {
+                front = ""
+                brain.halt()
+                if Rules.declines(text) { work.async { self.brain.decline() } }  // "yes… oh no": on a busy Mac that yes may have been taken back this very moment, and the plan is open again
+                return speak("Okay, I stopped.")
+            }
+            return Rules.objects(text) || Rules.objects(also) ? brain.object(text) : brain.add(text)
         }
+        if open != nil, Rules.isYes(text) || Rules.onlyNo(text) { front = "" }  // the answer to its question, whatever somebody said before that
+        let yes = Rules.isYes(front) || Rules.isGo(front, plan: "?")
+        if !front.isEmpty, Rules.onlyStops(text) {  // "Open Skiff… no no": it had not begun yet
+            drop()
+            front = ""
+            if yes, Rules.declines(text) { work.async { self.brain.decline() } }
+            speak("Okay.")
+            return idle()
+        }
+        if yes, Rules.declines(text), !Rules.limits(text) { front = "" }  // "Yes… no, not that one, the second": only the no counts
+        let other = also.isEmpty ? "" : whole(also)
         var text = whole(text)
         front = ""
         if let soFar = collected {
@@ -455,13 +458,18 @@ final class App: NSObject, NSApplicationDelegate {
             if text.isEmpty { return idle() }
         } else if Rules.isListen(text) {
             drop()
-            (collected, ears.collecting, ears.question) = ([], true, nil)
+            (collected, ears.collecting, ears.question, ears.plan) = ([], true, nil, nil)
             speak("I'm listening.")
             return
         }
         let d: Draft
-        if let mine = draft, Rules.same(mine.text, text) { d = mine } else { drop(); d = Draft(text, lastWord: ears.lastWord, missed: floor.unheard); think(d) }
-        (draft, busy, ears.question, asked, handedOver) = (nil, true, nil, text, Date())
+        if let mine = draft, Rules.same(mine.text, text) { d = mine } else { drop(); d = Draft(text, lastWord: ears.lastWord, missed: floor.unheard, also: other); think(d) }
+        d.also = other  // the last of it came after your first pause
+        hand(over: d)
+    }
+    private func hand(over d: Draft) {
+        (draft, busy, asked, handedOver) = (nil, true, d.text, Date())
+        (open, remindAt, patience, ears.question, ears.plan, ears.asks) = (nil, nil, nil, nil, nil, false)
         state(.thinking)
         d.finish()
     }
@@ -476,8 +484,9 @@ final class App: NSObject, NSApplicationDelegate {
             DispatchQueue.main.async {
                 guard !d.dropped else { return }
                 self.busy = false
-                self.lastRequest = Date()
-                if let more = self.brain.leftover() { self.heard(more) } else { self.idle() }
+                self.lastSign = Date()
+                // An "OK" to its "On it" is no answer to the question it has asked since. Behind a "yes…" it belongs to that.
+                if let more = self.brain.leftover(), !self.front.isEmpty || self.open == nil || self.ears.lastWord > self.openAt || !Rules.isNod(more) { self.heard(more) } else { self.idle() }
             }
         }
     }
@@ -499,25 +508,35 @@ final class App: NSObject, NSApplicationDelegate {
             floor.begins(t)
             speak(t)
         case .say(let t):
-            waitsForYes = Rules.offers(t)
+            waits(for: Rules.offers(t) ? Rules.lastSentence(t) : nil, plan: true, patience: nil)
             if let rest = floor.ends(t) { speak(rest) }
-        case .plan(let t): waitsForYes = true; floor.answered(); speak(t)
+        case .plan(let t): waits(for: Rules.lastSentence(t), plan: true, patience: 20); floor.answered(); speak(t)
         case .aside(let t, let filler): if !(filler && (ears.midSentence || voice.speaking)) { speak(t) }
         case .ignored(let t): unfinished = (t, Date()); goOn(after: t)
         case .ask(let t):
-            waitsForYes = true
+            waits(for: t, plan: false, patience: 8)  // nine of ten who understood a question answered within nine seconds
             floor.answered()
-            ears.question = t
             state(.asking)
-            // Its own "send it" must never sound like your yes.
-            speak(t == "Send it?" ? "Should I?" : t.replacingOccurrences(of: " \\(.*\\)$", with: "", options: .regularExpression))
+            behind = true  // you can't agree before you have heard what to
+            speak(Rules.needsYes(t))
+        case .open(let q, let words, let plan):
+            waits(for: q, plan: plan, patience: words != nil ? 30 : plan ? 20 : 8)
+            guard let words, !ears.midSentence else {
+                if words != nil { work.async { self.brain.unheard() } }
+                return idle()
+            }
+            bar.brief = false  // you were silent for a while: now all of it
+            state(.asking)
+            behind = voice.speaking  // a reminder out of the silence: you know what it is about
+            speak(words)
         case .status: if busy, !voice.speaking { state(.thinking) }
         case .voice(let id): Voice.id = id
         case .speed(let n): Voice.speed = n
         case .model(let m): Model.name = m
+        case .hear(let whom): hear(whom)
         case .names(let n): chats = n; ears.onScreen = Array(n.map { Rules.title($0.name).split(separator: " ").prefix(4).joined(separator: " ") }.filter { $0.count > 3 }.prefix(45))
         case .agreed: voice.unask()
-        case .quiet: break
+        case .quiet: waits(for: nil, plan: true, patience: nil)
         case .done:
             flash = Date()
             switch Rules.instant(asked) { case .scroll, .more: goOn(); default: break }  // the same page: the answer still fits

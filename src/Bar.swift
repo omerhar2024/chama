@@ -1,6 +1,6 @@
 // The live icon at the bottom of the screen: a drop of liquid plasma.
-// Blue: it hears you, and your voice moves it. Violet and turning: thinking. Warm waves: talking. Gold with rings:
-// it needs your yes or no. Grey and still: muted. Red and still with a crossed-out microphone: the microphone is off.
+// Blue: it hears you, and your voice moves it. Violet and turning: thinking. Warm waves: talking. Gold with rings, and a
+// small golden strip above it: it waits for your yes or no. Grey and still: muted. Red and still with a crossed-out microphone: the microphone is off.
 import AppKit
 import MetalKit
 
@@ -9,19 +9,48 @@ final class Bar: NSView, MTKViewDelegate {
     /// Set every time it is shown, so this is also what wakes the drawing.
     var mode = Mode.listening { didSet { (pane.isPaused, rest) = (false, 0) } }
     var text = "" { didSet { layOut() } }
+    /// The question it waits with, and beside it Yes and No, both the same. The colour of the drop alone didn't say that it was your turn. At
+    /// first this was a big golden card with "Waiting for your yes": it hid what you were deciding about, and often enough the answer is no.
+    /// Now you see through it, and it is never higher than two lines: what doesn't fit, you hear.
+    var ask: String? { didSet { if ask != oldValue { layOut(); breathe() } } }
+    /// Only Yes and No: you have just heard the question.
+    var brief = false { didSet { if brief != oldValue { layOut() } } }
     var muted = false
     var micOff = false { didSet { layOut() } }
+    /// You clicked Yes or No. *hand*: with your own hand. A click that a program makes, this one or any other assistant on this Mac, must never
+    /// be able to agree for you.
+    var clicked: (_ yes: Bool, _ hand: Bool) -> Void = { _, _ in }
+    /// What is at that place of the strip: Yes, No or neither. Only there the mouse belongs to it; everywhere else clicks go through.
+    func answer(at p: NSPoint) -> Bool? {
+        guard ask != nil, !note.isHidden, !micOff else { return nil }
+        let q = answers.convert(p, from: self)
+        return answers.bounds.contains(q) ? q.x < answers.bounds.midX : nil
+    }
+    override func mouseUp(with e: AppKit.NSEvent) {
+        if let yes = answer(at: convert(e.locationInWindow, from: nil)) { clicked(yes, Self.byHand(e.cgEvent)) }
+    }
+    override func acceptsFirstMouse(for _: AppKit.NSEvent?) -> Bool { true }
+    /// macOS writes into every event which program made it; 0: none, a mouse or a trackpad did.
+    static func byHand(_ e: CGEvent?) -> Bool { e.map { $0.getIntegerValueField(.eventSourceUnixProcessID) == 0 } ?? false }
     /// 0...1: your voice, or its own while it talks.
     var level: () -> Float = { 0 }
-    var size: NSSize { NSSize(width: max(Self.side, words.width), height: Self.side + (text.isEmpty ? 0 : words.height - 4)) }
+    var size: NSSize { NSSize(width: max(Self.side, words.width + 2 * glow), height: Self.side + (note.isHidden ? 0 : words.height - 4 + glow)) }
+    private var glow: CGFloat { ask == nil ? 0 : 12 }  // room for the light around the strip
+    private var inset: NSSize { ask == nil ? NSSize(width: 13, height: 5.5) : NSSize(width: brief ? 5 : 13, height: 5) }
 
     static let side: CGFloat = 66  // with room for the glow; the drop itself is about 38 wide
-    private let pane = MTKView(frame: .zero, device: MTLCreateSystemDefaultDevice()), label = NSTextField(labelWithString: ""), note = NSView(), sign = NSImageView()
-    /// Long questions get up to four lines: you should be able to read all of what you are agreeing to.
+    private let pane = MTKView(frame: .zero, device: MTLCreateSystemDefaultDevice()), label = NSTextField(labelWithString: ""), note = NSView(), sign = NSImageView(), answers = Answers()
+    /// As wide as its words. A question gets one line, a long one two about as long as each other.
+    private var asking: NSSize {
+        guard ask != nil, !brief else { return .zero }
+        let all = label.sizeThatFits(NSSize(width: 5000, height: 100)).width, s = label.sizeThatFits(NSSize(width: all <= Self.wide ? Self.wide : min(Self.wide, all / 2 + 30), height: 100))
+        return NSSize(width: ceil(s.width), height: ceil(s.height))
+    }
+    private static let wide: CGFloat = 270
     private var words: NSSize {
-        guard !text.isEmpty else { return .zero }
-        let s = label.sizeThatFits(NSSize(width: 420, height: 200))
-        return NSSize(width: ceil(s.width) + 26, height: ceil(s.height) + 11)
+        guard !note.isHidden else { return .zero }
+        guard ask != nil else { let s = label.sizeThatFits(NSSize(width: 420, height: 300)); return NSSize(width: ceil(s.width) + 26, height: ceil(s.height) + 11) }
+        return NSSize(width: asking.width + (brief ? 0 : 10) + Answers.size.width + inset.width + 5, height: max(asking.height, Answers.size.height) + 2 * inset.height)
     }
     private lazy var queue = pane.device?.makeCommandQueue()
     private lazy var paint: MTLRenderPipelineState? = {
@@ -42,21 +71,50 @@ final class Bar: NSView, MTKViewDelegate {
         note.layer?.cornerRadius = 13
         (label.font, label.textColor, label.lineBreakMode, label.maximumNumberOfLines, label.alignment) = (.systemFont(ofSize: 12, weight: .medium), .white, .byWordWrapping, 4, .center)
         sign.image = NSImage(systemSymbolName: "mic.slash.fill", accessibilityDescription: "The microphone is off")?.withSymbolConfiguration(.init(pointSize: 13, weight: .semibold).applying(.init(paletteColors: [.white])))
-        note.addSubview(label)
+        for v in [label, answers] { note.addSubview(v) }
         for v in [pane, sign, note] { addSubview(v) }
         layOut()
     }
     required init?(coder: NSCoder) { nil }
 
     private func layOut() {
-        label.stringValue = text
+        note.isHidden = text.isEmpty && ask == nil
+        (label.isHidden, answers.isHidden) = (ask != nil && brief, ask == nil)
+        (label.maximumNumberOfLines, label.alignment) = (ask == nil ? 4 : 2, ask == nil ? .center : .left)
+        label.cell?.truncatesLastVisibleLine = ask != nil
+        // In plain words. The command behind it, "(type "…")", is in the log.
+        label.stringValue = ask.map { q in q.range(of: "? (").map { String(q[..<$0.lowerBound]) + "?" } ?? q } ?? text
+        label.shadow = ask == nil ? nil : Self.dark  // so you can read it over anything that shows through
         let w = words, all = size, x = (all.width - Self.side) / 2
         pane.frame = NSRect(x: x, y: 0, width: Self.side, height: Self.side)
         sign.frame = pane.frame
-        (sign.isHidden, note.isHidden) = (!micOff, text.isEmpty)
+        sign.isHidden = !micOff
         note.frame = NSRect(x: (all.width - w.width) / 2, y: Self.side - 4, width: w.width, height: w.height)
-        label.frame = NSRect(x: 13, y: 5.5, width: w.width - 26, height: w.height - 11)
-        note.layer?.backgroundColor = (micOff ? NSColor(red: 0.72, green: 0.07, blue: 0.1, alpha: 0.97) : NSColor(red: 0.06, green: 0.08, blue: 0.12, alpha: 0.94)).cgColor
+        label.frame = ask == nil ? NSRect(x: inset.width, y: inset.height, width: w.width - 2 * inset.width, height: w.height - 2 * inset.height)
+            : NSRect(x: inset.width, y: (w.height - asking.height) / 2, width: asking.width, height: asking.height)
+        answers.frame = NSRect(x: w.width - Answers.size.width - 5, y: (w.height - Answers.size.height) / 2, width: Answers.size.width, height: Answers.size.height)
+        note.layer?.cornerRadius = ask == nil ? 13 : min(w.height / 2, 17)
+        note.layer?.cornerCurve = .continuous
+        note.layer?.backgroundColor = (micOff ? NSColor(red: 0.72, green: 0.07, blue: 0.1, alpha: 0.97) : NSColor(red: 0.06, green: 0.08, blue: 0.12, alpha: ask == nil ? 0.94 : 0.55)).cgColor
+        note.layer?.borderColor = Self.gold.withAlphaComponent(0.85).cgColor
+        note.layer?.borderWidth = ask == nil ? 0 : 1
+    }
+    static let gold = NSColor(red: 1, green: 0.75, blue: 0.26, alpha: 1)
+    private static let dark: NSShadow = { let s = NSShadow(); (s.shadowColor, s.shadowBlurRadius, s.shadowOffset) = (NSColor(white: 0, alpha: 0.9), 3, .zero); return s }()
+
+    /// The strip comes up with a small swing and then breathes light, so you notice it from the corner of your eye.
+    private func breathe() {
+        guard let l = note.layer else { return }
+        l.removeAllAnimations()
+        guard ask != nil else { l.shadowOpacity = 0; return }
+        (l.shadowColor, l.shadowRadius, l.shadowOffset, l.shadowOpacity) = (NSColor(red: 1, green: 0.6, blue: 0.1, alpha: 1).cgColor, 6, .zero, 0.7)
+        guard !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion else { return }
+        let light = CABasicAnimation(keyPath: "shadowOpacity"), up = CASpringAnimation(keyPath: "transform.scale")
+        (light.fromValue, light.toValue, light.duration, light.autoreverses, light.repeatCount) = (0.25, 1.0, 1.1, true, .infinity)
+        light.timingFunction = CAMediaTimingFunction(name: .easeInEaseOut)
+        (up.fromValue, up.toValue, up.damping, up.stiffness, up.duration) = (0.86, 1, 14, 260, up.settlingDuration)
+        l.add(light, forKey: "light")
+        l.add(up, forKey: "up")
     }
 
     func mtkView(_: MTKView, drawableSizeWillChange _: CGSize) {}
@@ -94,6 +152,20 @@ final class Bar: NSView, MTKViewDelegate {
         e.setFragmentBytes(u, length: MemoryLayout<SIMD4<Float>>.stride * u.count, index: 0)
         e.drawPrimitives(type: .triangle, vertexStart: 0, vertexCount: 3)
         e.endEncoding()
+    }
+}
+
+/// What you can say to its question, as you would say it.
+final class Answers: NSView {
+    static let size = NSSize(width: 84, height: 22)
+    override func draw(_: NSRect) {
+        for (i, word) in ["Yes", "No"].enumerated() {
+            let r = NSRect(x: CGFloat(i) * 43 + 0.5, y: 0.5, width: 40, height: 21), p = NSBezierPath(roundedRect: r, xRadius: 10.5, yRadius: 10.5), f = NSFont.systemFont(ofSize: 12, weight: .bold)
+            Bar.gold.withAlphaComponent(0.92).setFill()
+            p.fill()
+            let s = NSAttributedString(string: word, attributes: [.font: f.fontDescriptor.withDesign(.rounded).flatMap { NSFont(descriptor: $0, size: 12) } ?? f, .foregroundColor: NSColor(red: 0.16, green: 0.08, blue: 0, alpha: 1)])
+            s.draw(at: NSPoint(x: r.midX - s.size().width / 2, y: r.midY - s.size().height / 2))
+        }
     }
 }
 

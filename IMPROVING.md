@@ -34,7 +34,8 @@ Add a line to tools/improvements.md: date, version, the problem, the change, and
 
 ## Good first projects
 
-- Another language: `en-US` in `src/main.swift`, and a voice that speaks it.
+- Another language: `en-US` in `src/Ears.swift`, `.english` in `src/Second.swift` and `src/Words.swift`, and a voice that speaks it.
+- How long it waits for you, and which listener it believes: `src/Rules.swift` (`pause`), `src/Ears.swift` and `src/Words.swift`. `tools/day.py` shows where the two listeners heard something different.
 - Names it says wrong: the list at the top of `src/Sounds.swift`.
 - When it asks and when it doesn't: `src/Rules.swift`. Checks for this are in `test/main.swift`, part `rules`.
 - How it talks and thinks: the instructions at the top of `src/Brain.swift`.

@@ -28,12 +28,15 @@ enum Sounds {
     static func open(_ folder: URL) {
         lock.lock(); defer { lock.unlock() }
         file = folder.appendingPathComponent("sounds.txt")
-        learned = [:]
+        (learned, written) = ([:], [])
         for l in ((try? String(contentsOf: file!, encoding: .utf8)) ?? "").split(separator: "\n") {
             let p = l.components(separatedBy: " = ")
-            if p.count == 2, p[0].contains(where: \.isLetter), !p[1].contains(" ") || fits(p[0], p[1]) { learned[p[0].lowercased()] = p[1] }
+            if p.count == 2, p[0].contains(where: \.isLetter), !p[1].contains(" ") || fits(p[0], p[1]) { learned[p[0].lowercased()] = p[1]; if p[0].first?.isUppercase == true { written.append(p[0]) } }
         }
     }
+    /// The names in it, as they were written.
+    static var names: [String] { lock.lock(); defer { lock.unlock() }; return written }
+    private static var written: [String] = []
     private static func taught(_ w: String) -> String? { lock.lock(); defer { lock.unlock() }; return learned[w.lowercased()] ?? table[w.lowercased()] }
 
     private static let note = try! NSRegularExpression(pattern: "([\\p{L}\\p{N}][\\p{L}\\p{N}'’-]*) ?\\[/?([^\\[\\]]{1,60}?)/?\\]")
@@ -55,6 +58,7 @@ enum Sounds {
     private static func learn(_ word: String, _ sound: String) {
         lock.lock(); defer { lock.unlock() }
         learned[word.lowercased()] = sound
+        if word.first?.isUppercase == true { written.append(word) }
         guard let file, learned.count < 2000 else { return }
         let line = Data("\(word) = \(sound)\n".utf8)
         if let h = try? FileHandle(forWritingTo: file) { _ = try? h.seekToEnd(); h.write(line); try? h.close() } else { FileManager.default.createFile(atPath: file.path, contents: line, attributes: [.posixPermissions: 0o600]) }

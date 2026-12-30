@@ -23,6 +23,7 @@ Then tell them in one message what is missing, with sizes:
 |---|---|---|
 | Apple's command line tools (Swift 6.2 or newer) | about 2 GB | building |
 | Build files (`~/Library/Caches/chama-build`) | about 1.1 GB | building |
+| The better listener, Parakeet Ultra | 632 MB | recommended: whole sentences and names come out right more often |
 | Its voice, Kokoro ("Heart") | 1.3 GB | speaking; downloads itself at the first start |
 | Second voice, Caramel-2 | 2.4 GB + 0.3 GB | only if they want it; needs Homebrew, Python 3.12 and more than 8 GB of memory |
 
@@ -30,9 +31,17 @@ Then tell them in one message what is missing, with sizes:
 
 Only if `swift --version` shows nothing or less than 6.2: `xcode-select --install`, or Software Update for a newer one. A window opens; they click Install.
 
-## 3. Voice
+## 3. Listener and voice
 
-Nothing to do: Chama downloads Kokoro (1.3 GB) at its first start. Tell them that now, and get their yes.
+Recommended, after a yes to 632 MB:
+
+```bash
+./tools/listener.sh
+```
+
+It fetches the better listener and checks every file. If the download stops, run it again. Without it Chama hears with Apple's speech recognition alone, and everything else works the same. They can also do this later and then restart Chama.
+
+Its voice needs nothing: Chama downloads Kokoro (1.3 GB) at its first start. Tell them that now, and get their yes.
 
 Only if they ask for Caramel-2 as well, after a yes to 2.7 GB:
 
